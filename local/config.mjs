@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { resolveContext } from './context.mjs';
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -87,7 +88,8 @@ export function resolveConfig({ configPath, flags = {}, cwd = process.cwd() } = 
     // reject a config-level instructionFile as ambiguous environment.
     instructionFileFromFlag: Boolean(flags.instructionFile),
     baselineInstructionFile: flags.baselineInstructionFile ? abs(flags.baselineInstructionFile, cwd) : null,
-    suites: validateSuites(cfg.suites, abs),
+    context: resolveContext(cfg.context, base),
+    suites: validateSuites(cfg.suites, abs, base),
     skillDependencies: validateSkillDependencies(cfg.skillDependencies),
   };
 }
@@ -97,13 +99,15 @@ const SUITE_SUBJECTS = ['skill', 'instructions'];
 // A suite ablates either a skill (default) or a project instruction file. In an
 // instructions suite the with arm stages `instructions` and the without arm
 // stages `baselineInstructions`, or no instruction file when that is null.
-function validateSuites(value, abs) {
+function validateSuites(value, abs, base) {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('suites must be an object');
   const suites = {};
   for (const [id, s] of Object.entries(value)) {
     if (typeof s !== 'object' || s === null || Array.isArray(s)) throw new Error(`suites.${id} must be an object`);
     const subject = s.subject ?? 'skill';
+    // A suite's own context replaces the shared one; null disables it.
+    const context = Object.hasOwn(s, 'context') ? { context: resolveContext(s.context, base) } : {};
     if (!SUITE_SUBJECTS.includes(subject)) throw new Error(`suites.${id}.subject must be one of: ${SUITE_SUBJECTS.join(', ')}`);
     if (subject === 'instructions') {
       if (s.skill !== undefined) throw new Error(`suites.${id}: an instructions suite does not name a skill`);
@@ -112,7 +116,7 @@ function validateSuites(value, abs) {
         throw new Error(`suites.${id}.baselineInstructions must be a path or null`);
       }
       suites[id] = {
-        ...s, subject,
+        ...s, ...context, subject,
         instructions: abs(s.instructions),
         baselineInstructions: s.baselineInstructions ? abs(s.baselineInstructions) : null,
       };
@@ -120,7 +124,7 @@ function validateSuites(value, abs) {
       if (s.instructions !== undefined || s.baselineInstructions !== undefined) {
         throw new Error(`suites.${id}: instructions paths require "subject": "instructions"`);
       }
-      suites[id] = { ...s, subject };
+      suites[id] = { ...s, ...context, subject };
     }
   }
   return suites;
@@ -129,13 +133,15 @@ function validateSuites(value, abs) {
 // A suite id may map to a differently named skill and cases folder; default is identity.
 export function suiteSettings(config, suite) {
   const s = config.suites[suite] ?? {};
+  // Repository context is environment in both arms of either suite subject.
+  const context = s.context === undefined ? config.context ?? null : s.context;
   if (s.subject === 'instructions') {
     return {
       subject: 'instructions', skill: null, casesFolder: s.cases ?? suite,
-      instructions: s.instructions, baselineInstructions: s.baselineInstructions,
+      instructions: s.instructions, baselineInstructions: s.baselineInstructions, context,
     };
   }
-  return { subject: 'skill', skill: s.skill ?? suite, casesFolder: s.cases ?? suite };
+  return { subject: 'skill', skill: s.skill ?? suite, casesFolder: s.cases ?? suite, context };
 }
 
 // Resolves the instruction files for one suite. Skill suites stage the shared

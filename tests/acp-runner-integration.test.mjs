@@ -30,6 +30,11 @@ for (const client of ['claude', 'copilot']) test(`${client} stages paired Gherki
     writeFileSync(join(fixturesDir, 'input.txt'), 'synthetic fixture');
     const instructionFile = join(root, 'instruction.md');
     writeFileSync(instructionFile, 'Synthetic guidance.\n');
+    const contextRoot = join(root, 'checkout');
+    mkdirSync(join(contextRoot, 'docs'), { recursive: true });
+    writeFileSync(join(contextRoot, 'README.md'), 'Read docs/guide.md.');
+    writeFileSync(join(contextRoot, 'docs', 'guide.md'), 'Shared repository context.');
+    writeFileSync(join(contextRoot, 'not-selected.txt'), 'Do not stage.');
     const cases = compileFeature(feature
       .replace('    When the user asks:', '    Given the suite fixtures are available\n    When the user asks:')
       .replace('Say hello.', 'Say hello. Read {{fixtures}}.'), { uri: 'transport.feature' });
@@ -52,12 +57,19 @@ for (const client of ['claude', 'copilot']) test(`${client} stages paired Gherki
         assert.equal(readFileSync(join(cwd, 'fixtures', 'input.txt'), 'utf8'), 'synthetic fixture');
         assert.equal(readFileSync(join(cwd, client === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'), 'utf8'), 'Synthetic guidance.\n');
         assert.equal(options.projectInstructions, true);
+        assert.equal(readFileSync(join(cwd, 'README.md'), 'utf8'), 'Read docs/guide.md.');
+        assert.equal(readFileSync(join(cwd, 'docs', 'guide.md'), 'utf8'), 'Shared repository context.');
+        assert.equal(existsSync(join(cwd, 'not-selected.txt')), false);
+        assert.equal(existsSync(join(cwd, 'canary.txt')), false);
+        writeFileSync(join(cwd, 'README.md'), 'A changed workspace must not affect the next arm.');
         assert.equal(existsSync(join(cwd, client === 'claude' ? '.claude' : '.github', 'skills', 'demo')), calls === 1);
         assert.equal(options.skillName, calls === 1 ? 'demo' : undefined);
         return { finalText: 'hello', toolCalls: [], raw: 'hello', complete: true, usage: null, errors: [] };
       },
     });
-    const prepared = runner.prepare({ outDir: root, skillName: 'demo', skillSourceDir: source, fixturesDir, instructionFile, cases });
+    const prepared = runner.prepare({ outDir: root, skillName: 'demo', skillSourceDir: source, fixturesDir, instructionFile,
+      context: { root: contextRoot, paths: ['README.md', 'docs'] }, cases });
+    writeFileSync(join(contextRoot, 'README.md'), 'The live checkout changed after snapshotting.');
     const result = await runner.run(cases, {
       ...prepared, outputDir: join(root, 'eval-output'), runs: 1, ablation: 'with-without', model: 'fake-model',
     });
@@ -399,6 +411,9 @@ for (const client of ['claude', 'copilot']) for (const withBaseline of [true, fa
     const baseline = join(root, 'baseline.md');
     writeFileSync(candidate, 'Candidate guidance.\n');
     writeFileSync(baseline, 'Baseline guidance.\n');
+    const contextRoot = join(root, 'checkout');
+    mkdirSync(join(contextRoot, 'docs'), { recursive: true });
+    writeFileSync(join(contextRoot, 'docs', 'guide.md'), 'Shared repository context.');
     const memoryFile = client === 'claude' ? 'CLAUDE.md' : 'AGENTS.md';
     const cases = compileFeature(feature.replace('@should-not-trigger', '@should-trigger'), { uri: 'instructions.feature' });
     const launches = [];
@@ -409,6 +424,7 @@ for (const client of ['claude', 'copilot']) for (const withBaseline of [true, fa
         const staged = join(options.cwd, memoryFile);
         launches.push({
           instructions: existsSync(staged) ? readFileSync(staged, 'utf8') : null,
+          context: readFileSync(join(options.cwd, 'docs', 'guide.md'), 'utf8'),
           projectInstructions: options.projectInstructions,
           skillName: options.skillName,
           skills: readdirSync(join(options.cwd, client === 'claude' ? '.claude' : '.github', 'skills')),
@@ -419,14 +435,17 @@ for (const client of ['claude', 'copilot']) for (const withBaseline of [true, fa
     const prepared = runner.prepare({
       outDir: root, cases, ablationSubject: 'instructions',
       instructionFile: candidate, baselineInstructionFile: withBaseline ? baseline : null,
+      context: { root: contextRoot, paths: ['docs'] },
     });
     assert.equal(prepared.skillSnapshot, null);
+    assert.match(prepared.contextHash, /^[a-f0-9]{64}$/);
     assert.equal(prepared.skillHash, null);
     assert.equal(prepared.baselineInstructionHash === null, !withBaseline);
     const result = await runner.run(cases, { ...prepared, outputDir: join(root, 'eval-output'), runs: 1, ablation: 'with-without', model: 'fake-model' });
     assert.deepEqual(launches, [
-      { instructions: 'Candidate guidance.\n', projectInstructions: true, skillName: undefined, skills: [] },
-      { instructions: withBaseline ? 'Baseline guidance.\n' : null, projectInstructions: withBaseline, skillName: undefined, skills: [] },
+      // Repository context is environment: only the instruction file differs between arms.
+      { instructions: 'Candidate guidance.\n', context: 'Shared repository context.', projectInstructions: true, skillName: undefined, skills: [] },
+      { instructions: withBaseline ? 'Baseline guidance.\n' : null, context: 'Shared repository context.', projectInstructions: withBaseline, skillName: undefined, skills: [] },
     ]);
     assert.equal(result.status, 'passed', JSON.stringify(result.caveats));
     const receipt = JSON.parse(readFileSync(join(root, 'traces', 'greeting', 'with-1.jsonl.receipt.json')));

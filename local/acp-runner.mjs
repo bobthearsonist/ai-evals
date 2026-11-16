@@ -154,7 +154,7 @@ export function createAcpRunner({
     async run(suite, options) {
       const {
         skillName, skillSnapshot, fixtureSnapshot, instructionSnapshot, baselineInstructionSnapshot = null,
-        ablationSubject = 'skill', canaryToken, outputDir, model,
+        ablationSubject = 'skill', contextSnapshot = null, canaryToken, outputDir, model,
         runs, ablation, caseId, timeoutSeconds = 120, dependencies = [], concurrency = 1,
       } = options;
       if (!['skill', 'instructions'].includes(ablationSubject)) throw new Error('invalid ablation subject');
@@ -208,6 +208,9 @@ export function createAcpRunner({
           // A real repository boundary prevents parent-directory configuration
           // discovery even when the caller's temp directory is inside a repo.
           execFileSync('git', ['init', '--quiet', workspace], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          // Context is environment in both arms of either suite subject; each
+          // session gets its own copy, so concurrent sessions share no files.
+          if (contextSnapshot) cpSync(contextSnapshot, workspace, { recursive: true });
           const instructions = armInstructions(arm);
           if (instructions) cpSync(instructions, join(workspace, client === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'));
           const skillsRoot = join(workspace, client === 'claude' ? '.claude' : '.github', 'skills');
