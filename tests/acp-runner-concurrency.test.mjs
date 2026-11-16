@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -162,6 +162,50 @@ test('ACP runner with concurrency starts no session after a failure and archives
   assert.equal(c.invalidRuns, 1);
   assert.equal(c.partial, true);
   assert.match(c.partialReason, /fake transport failure/);
+});
+
+test('concurrent sessions each stage their own copy of context, instruction file and dependencies', async (t) => {
+  const { root, source, cases } = setup(t, ['alpha', 'beta']);
+  const dependency = join(root, 'helper');
+  mkdirSync(dependency);
+  writeFileSync(join(dependency, 'SKILL.md'), '---\nname: helper\n---\nHelp.\n');
+  const instructionFile = join(root, 'guidance.md');
+  writeFileSync(instructionFile, 'Shared guidance.\n');
+  const contextRoot = join(root, 'checkout');
+  mkdirSync(contextRoot);
+  writeFileSync(join(contextRoot, 'README.md'), 'Shared repository context.\n');
+  const pristine = ['Shared repository context.\n', 'Shared guidance.\n', '---\nname: helper\n---\nHelp.\n'];
+  const workspaces = new Set();
+  let started = 0;
+  let allStarted;
+  const ready = new Promise((resolve) => { allStarted = resolve; });
+  const runner = createAcpRunner({
+    client: 'copilot', launch: (options) => options,
+    execute: async (options) => {
+      workspaces.add(options.cwd);
+      const files = [join(options.cwd, 'README.md'), join(options.cwd, 'AGENTS.md'), join(options.cwd, '.github', 'skills', 'helper', 'SKILL.md')];
+      assert.deepEqual(files.map((file) => readFileSync(file, 'utf8')), pristine);
+      for (const file of files) appendFileSync(file, `${options.cwd}\n`);
+      if (++started === 4) allStarted();
+      // Every session has modified its staged files before any of them checks.
+      await within(ready, 1_000);
+      assert.deepEqual(files.map((file) => readFileSync(file, 'utf8')), pristine.map((text) => `${text}${options.cwd}\n`));
+      return answer('hello');
+    },
+  });
+  const prepared = runner.prepare({
+    outDir: root, skillName: 'demo', skillSourceDir: source, cases, instructionFile,
+    dependencies: [{ name: 'helper', sourceDir: dependency }], context: { root: contextRoot, paths: ['README.md'] },
+  });
+  const result = await runner.run(cases, {
+    ...prepared, outputDir: join(root, 'eval-output'), runs: 1, ablation: 'with-without', model: 'fake-model', concurrency: 4,
+  });
+  assert.equal(result.status, 'passed', JSON.stringify(result.caveats));
+  assert.equal(started, 4);
+  assert.equal(workspaces.size, 4);
+  assert.equal(readFileSync(join(prepared.contextSnapshot, 'README.md'), 'utf8'), pristine[0]);
+  assert.equal(readFileSync(prepared.instructionSnapshot, 'utf8'), pristine[1]);
+  for (const workspace of workspaces) assert.equal(existsSync(workspace), false);
 });
 
 test('ACP runner refuses a concurrency outside 1 to 8 before starting a session', async (t) => {

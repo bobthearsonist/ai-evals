@@ -26,8 +26,8 @@ test('config paths resolve relative to the config file and flags override them',
   assert.deepEqual(c.skillsRoots, [join(dir, 'skills')]);
   assert.equal(c.outputDir, join(dir, 'evals', '.work', 'local-runs'));
   assert.equal(c.instructionFile, join(dir, 'evals', 'guidance.md'));
-  assert.deepEqual(suiteSettings(c, 'a'), { subject: 'skill', skill: 'real-skill', casesFolder: 'a-cases' });
-  assert.deepEqual(suiteSettings(c, 'b'), { subject: 'skill', skill: 'b', casesFolder: 'b' });
+  assert.deepEqual(suiteSettings(c, 'a'), { subject: 'skill', skill: 'real-skill', casesFolder: 'a-cases', context: null });
+  assert.deepEqual(suiteSettings(c, 'b'), { subject: 'skill', skill: 'b', casesFolder: 'b', context: null });
   const o = resolveConfig({ configPath: p, cwd, flags: { outputDir: join(dir, 'out'), instructionFile: 'override.md' } });
   assert.equal(o.outputDir, join(dir, 'out'));
   assert.equal(o.instructionFile, join(cwd, 'override.md'));
@@ -114,7 +114,7 @@ test('instructions suites resolve candidate and baseline paths and validate thei
   const settings = suiteSettings(c, 'guide');
   assert.deepEqual(settings, {
     subject: 'instructions', skill: null, casesFolder: 'agents-md',
-    instructions: join(dir, 'AGENTS.md'), baselineInstructions: join(dir, 'evals', '.work', 'baseline.md'),
+    instructions: join(dir, 'AGENTS.md'), baselineInstructions: join(dir, 'evals', '.work', 'baseline.md'), context: null,
   });
   assert.deepEqual(suiteInstructions(c, settings), { candidate: join(dir, 'AGENTS.md'), baseline: join(dir, 'evals', '.work', 'baseline.md') });
   assert.equal(suiteSettings(c, 'plain').subject, 'skill');
@@ -139,4 +139,23 @@ test('instructions suites resolve candidate and baseline paths and validate thei
     write(suites);
     assert.throws(() => resolveConfig({ configPath: p, cwd }), pattern);
   }
+});
+
+test('repository context is config-relative, inherited, replaced or disabled per suite', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cfg-context-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'evals.json');
+  writeFileSync(path, JSON.stringify({
+    context: { root: '..', paths: ['README.md'] },
+    suites: {
+      alternate: { context: { root: 'alternate', paths: ['docs\\guide.md'] } },
+      standalone: { context: null },
+      guide: { subject: 'instructions', instructions: 'AGENTS.candidate.md' },
+    },
+  }));
+  const config = resolveConfig({ configPath: path, cwd });
+  assert.deepEqual(suiteSettings(config, 'inherited').context, { root: resolve(dir, '..'), paths: ['README.md'] });
+  assert.deepEqual(suiteSettings(config, 'guide').context, { root: resolve(dir, '..'), paths: ['README.md'] });
+  assert.deepEqual(suiteSettings(config, 'alternate').context, { root: join(dir, 'alternate'), paths: ['docs/guide.md'] });
+  assert.equal(suiteSettings(config, 'standalone').context, null);
 });

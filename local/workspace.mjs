@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { validateCase } from './contract.mjs';
+import { snapshotContext } from './context.mjs';
 
 export function hashTree(dir) {
   const hash = createHash('sha256');
@@ -44,7 +45,7 @@ function snapshotInstruction(file, target) {
 // `instructionFile` and the without arm `baselineInstructionFile` (or none).
 export function prepareWorkspace({
   outDir, skillName = null, skillSourceDir = null, fixturesDir, instructionFile, baselineInstructionFile = null,
-  cases, dependencies = [], ablationSubject = 'skill',
+  context = null, cases, dependencies = [], ablationSubject = 'skill',
 }) {
   if (!['skill', 'instructions'].includes(ablationSubject)) throw new Error('ablation subject must be skill or instructions');
   if (ablationSubject === 'instructions') {
@@ -94,12 +95,13 @@ export function prepareWorkspace({
   const candidate = instructionFile ? snapshotInstruction(instructionFile, join(outDir, 'instruction-source.md')) : null;
   const baseline = baselineInstructionFile ? snapshotInstruction(baselineInstructionFile, join(outDir, 'instruction-baseline.md')) : null;
   const canaryToken = randomBytes(24).toString('hex');
+  const preparedContext = snapshotContext(context, outDir);
   writeFileSync(join(outDir, 'canary.txt'), canaryToken);
   return {
     ablationSubject, skillName, skillSnapshot, fixtureSnapshot, skillHash: skillSnapshot ? hashTree(skillSnapshot) : null,
     dependencies: dependencySnapshots,
     instructionSnapshot: candidate?.snapshot ?? null, instructionHash: candidate?.sha256 ?? null,
     baselineInstructionSnapshot: baseline?.snapshot ?? null, baselineInstructionHash: baseline?.sha256 ?? null,
-    canaryToken,
+    canaryToken, ...preparedContext,
   };
 }

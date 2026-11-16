@@ -8,6 +8,7 @@ import { registerStubs } from './stubs.mjs';
 import { recordRun } from './summary.mjs';
 import { archivedDependencySkills, regradeRun } from './regrade.mjs';
 import { resolveConfig, skillDependencyClosure, suiteInstructions, suiteSettings } from './config.mjs';
+import { validateContext } from './context.mjs';
 import { archivePolicy, archiveReplay, policySnapshot, replayPolicy } from './policy.mjs';
 import { createAcpRunner } from './acp-runner.mjs';
 import { judgeArchive } from './judge-cli.mjs';
@@ -169,10 +170,11 @@ if (command === 'regrade') {
 }
 if (!values.suite) throw new Error('--suite is required');
 const settings = suiteSettings(config, values.suite);
-const { skill: skillName, casesFolder, subject: ablationSubject } = settings;
+const { skill: skillName, casesFolder, subject: ablationSubject, context } = settings;
 const suiteDir = join(config.casesDir, casesFolder);
 const cases = loadSuite(suiteDir);
 const fixturesDir = join(suiteDir, 'fixtures');
+validateContext(context);
 if (command === 'validate') {
   const result = { suite: values.suite, caseCount: cases.length, policy: policySnapshot(cases) };
   console.log(values.json ? JSON.stringify(result, null, 2) : `${values.suite}: valid (${cases.length} cases, policy ${result.policy.sha256.slice(0, 12)})`);
@@ -227,12 +229,12 @@ const outDir = join(config.outputDir, `${ts}-${command}`);
 mkdirSync(outDir, { recursive: true });
 const policy = archivePolicy(outDir, cases, { suite: values.suite, client: runner.id, transport: 'acp', model: values.model ?? null, command, runs, ablation, plannedSessions: planned, caseId: caseId ?? null, caseIds: smoke ? selectedCaseIds : undefined, skillDependencies: dependencyNames, ablationSubject });
 const prepared = runner.prepare({
-  outDir, skillName, skillSourceDir: skillDir, fixturesDir: existsSync(fixturesDir) ? fixturesDir : null, cases, dependencies, ablationSubject,
+  outDir, skillName, skillSourceDir: skillDir, fixturesDir: existsSync(fixturesDir) ? fixturesDir : null, context, cases, dependencies, ablationSubject,
   instructionFile: instructionFiles.candidate,
   // Skill suites stage one shared environment file; only instructions suites carry a baseline.
   baselineInstructionFile: ablationSubject === 'instructions' ? instructionFiles.baseline : null,
 });
-const { skillHash, instructionHash, baselineInstructionHash, canaryToken } = prepared;
+const { skillHash, instructionHash, baselineInstructionHash, contextHash, canaryToken } = prepared;
 const skillDependencies = prepared.dependencies.map(({ name, sha256 }) => ({ name, sha256 }));
 const singleResults = [];
 for (const id of smoke && selectedCaseIds.length > 1 ? selectedCaseIds : [caseId]) {
@@ -247,7 +249,7 @@ const result = singleResults.length === 1 ? singleResults[0] : {
   status: singleResults.some((item) => !['passed', 'below_threshold'].includes(item.status)) ? 'partial'
     : singleResults.every((item) => item.status === 'passed') ? 'passed' : 'below_threshold',
 };
-const normalized = { ...result, transport: 'acp', suite: values.suite, ablationSubject, skillSha256: skillHash, skillDependencies, instructionSha256: instructionHash, baselineInstructionSha256: baselineInstructionHash ?? null, canaryToken, command, runs, ablation, plannedSessions: planned, policySha256: policy.sha256 };
+const normalized = { ...result, transport: 'acp', suite: values.suite, ablationSubject, skillSha256: skillHash, skillDependencies, instructionSha256: instructionHash, baselineInstructionSha256: baselineInstructionHash ?? null, contextSha256: contextHash, canaryToken, command, runs, ablation, plannedSessions: planned, policySha256: policy.sha256 };
 writeFileSync(join(outDir, 'normalized.json'), JSON.stringify(normalized, null, 2));
 if (!smoke && result.cases?.length) {
   const { diff } = recordRun(config.resultsDir, values.suite, normalized);
