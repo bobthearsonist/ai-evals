@@ -1,18 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
 import { acpAnswerText, authenticationRequired, buildAcpLaunch, executeAcp, validateAcpProfile } from '../local/acp.mjs';
+import { ACP_CLIENTS } from '../local/acp-clients.mjs';
+import { createAcpWorkspace } from '../local/acp-workspace.mjs';
+import { prepareAcpEnvironment } from '../local/acp-isolation.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fake = resolve(import.meta.dirname, 'fixtures', 'fake-acp.mjs');
 
-test('Copilot judge exposes no tools and refuses configuration overrides', () => {
+test('Copilot judge requests tool exclusion without advertising a runtime guarantee', () => {
   const options = {
     client: 'copilot', mode: 'judge', profile: 'ai-evals-judge',
     cwd: root, model: 'judge-model', command: resolve(root, 'copilot.exe'),
-    requiredCapabilities: ['tool-free', 'skills-free', 'mcp-free', 'fixed-model'],
+    requiredCapabilities: ['tool-exclusion', 'skill-exclusion', 'mcp-exclusion', 'fixed-model'],
   };
   const profile = validateAcpProfile(options);
   assert.equal(profile.valid, true, profile.errors.join('; '));
@@ -21,20 +25,29 @@ test('Copilot judge exposes no tools and refuses configuration overrides', () =>
   assert.equal(profile.args.includes('--allow-tool'), false);
   assert.ok(profile.args.includes('--disable-builtin-mcps'));
   assert.ok(profile.args.includes('--no-custom-instructions'));
-  assert.equal(profile.judgeIsolation.enforced, true);
+  assert.ok(validateAcpProfile({ ...options, projectInstructions: true }).args.includes('--no-custom-instructions'),
+    'project instructions are a candidate input, never a judge input');
+  assert.equal(profile.judgeIsolation.enforced, false);
+  assert.equal(profile.judgeIsolation.configuration, 'cli-flags');
+  assert.equal(profile.judgeIsolation.toolAudit, 'reject-observed-calls-and-permission-requests');
+  for (const capability of ['tool-free', 'skills-free', 'mcp-free']) {
+    assert.equal(validateAcpProfile({ ...options, requiredCapabilities: [capability] }).valid, false);
+  }
   for (const override of [{ env: {} }, { args: [] }, { sessionMeta: {} }, { mcpServers: [{}] }]) {
     assert.equal(validateAcpProfile({ ...options, ...override }).valid, false);
   }
 });
 
 test('only the pinned Copilot standalone tool notice is excluded from answer text', () => {
-  const notice = 'Info: Disabled tools: create, powershell, sql';
-  const initialize = { method: 'initialize', result: { agentInfo: { name: 'Copilot', version: '1.0.102' } } };
+  const notice = 'Info: Disabled tools: create, powershell, sql, tool2, mcp-tool';
+  const profile = validateAcpProfile({ client: 'copilot', cwd: root });
+  const initialize = { method: 'initialize', result: { agentInfo: { name: 'Copilot', version: profile.expectedAgentVersion } } };
   const chunk = (text) => ({ method: 'session/update', params: {
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
   } });
   const events = [initialize, chunk(notice), chunk('5 x 9 + 3 = 48 books.')];
   assert.equal(acpAnswerText(events, notice + '5 x 9 + 3 = 48 books.'), '5 x 9 + 3 = 48 books.');
+  assert.equal(acpAnswerText(events, 'already normalized'), 'already normalized');
   assert.equal(events[1].params.update.content.text, notice);
   for (const raw of [
     [chunk(notice), chunk('answer')],
@@ -42,7 +55,13 @@ test('only the pinned Copilot standalone tool notice is excluded from answer tex
     [initialize, chunk(notice + '\nChange SQL settings.')],
     [initialize, chunk(notice)],
     [initialize, chunk('Info: Disabled tools: sql. Change SQL settings.'), chunk('answer')],
-  ]) assert.equal(acpAnswerText(raw, 'unchanged'), 'unchanged');
+    [{ ...initialize, result: { agentInfo: { name: 'Copilot', version: 'unsupported' } } }, chunk(notice), chunk('answer')],
+    [{ ...initialize, result: { agentInfo: { name: 'Another client', version: profile.expectedAgentVersion } } }, chunk(notice), chunk('answer')],
+    [initialize, chunk('Info: Disabled tools: sql\n'), chunk('answer')],
+  ]) {
+    const fallback = raw.filter((event) => event.params?.update).map((event) => event.params.update.content.text).join('');
+    assert.equal(acpAnswerText(raw, fallback), fallback);
+  }
 });
 
 function fakeOptions(mode = 'normal', overrides = {}) {
@@ -82,10 +101,13 @@ test('buildAcpLaunch creates a side-effect-free launch and frozen judge isolatio
   assert.equal(valid.mode, 'judge');
   assert.deepEqual(valid.judgeIsolation, {
     profile: 'ai-evals-judge',
-    enforced: true,
+    enforced: false,
     tools: false,
     skills: false,
     mcp: false,
+    configuration: 'adapter-options',
+    workspacePolicy: 'sterile-git',
+    toolAudit: 'reject-observed-calls-and-permission-requests',
   });
   assert.equal(valid.command, process.execPath);
   assert.match(valid.args[0], /local[\\/]claude-acp.mjs$/);
@@ -99,12 +121,12 @@ test('buildAcpLaunch creates a side-effect-free launch and frozen judge isolatio
   assert.equal(valid.expectedAgentVersion, '0.94.0');
 
   assert.equal(validateAcpProfile({ client: 'copilot', mode: 'judge', profile: 'copilot', cwd: root, model: 'x' }).valid, false);
-  assert.equal(validateAcpProfile({ client: 'copilot', mode: 'candidate', cwd: root, requiredCapabilities: ['mcp-free'] }).valid, true);
+  assert.equal(validateAcpProfile({ client: 'copilot', mode: 'candidate', cwd: root, requiredCapabilities: ['mcp-exclusion'] }).valid, true);
   for (const client of ['copilot', 'claude']) {
     const candidate = validateAcpProfile({ client, mode: 'candidate', cwd: root, model: 'candidate-model', skillName: 'demo' });
     assert.equal(candidate.valid, true, candidate.errors.join(';'));
     assert.equal(candidate.isolatedClient, client);
-    assert.equal(candidate.capabilities.mcpFree, true);
+    assert.equal(candidate.capabilities.mcpExclusion, true);
     assert.deepEqual(candidate.mcpServers, []);
     assert.equal(validateAcpProfile({ client, cwd: root, env: { HOME: 'ambient' } }).valid, false);
     assert.equal(validateAcpProfile({ client, cwd: root, sessionMeta: { override: true } }).valid, false);
@@ -161,6 +183,95 @@ test('buildAcpLaunch creates a side-effect-free launch and frozen judge isolatio
   }), /does not provide required capability: mcp-free/);
 });
 
+test('native profile combinations reject mismatches while custom profiles remain explicit', () => {
+  for (const client of Object.keys(ACP_CLIENTS)) {
+    for (const profile of [...Object.keys(ACP_CLIENTS), 'ai-evals-judge']) {
+      for (const mode of ['candidate', 'judge']) {
+        const options = { client, profile, mode, cwd: root, model: 'selected-model',
+          ...(profile === 'custom' ? { command: process.execPath, args: [fake] } : {}) };
+        const expected = mode === 'judge'
+          ? ['claude', 'copilot'].includes(client) && profile === 'ai-evals-judge'
+          : profile === 'custom' || (profile === client && ['claude', 'copilot'].includes(client));
+        assert.equal(validateAcpProfile(options).valid, expected, JSON.stringify(options));
+      }
+    }
+  }
+  for (const client of ['toString', '__proto__', 'missing', ['copilot'], null]) {
+    assert.equal(validateAcpProfile({ client, cwd: root }).valid, false);
+  }
+});
+
+test('judge launches reject an ambient cwd and recheck owned workspace state before spawning', async () => {
+  const options = { client: 'copilot', mode: 'judge', profile: 'ai-evals-judge',
+    model: 'synthetic-model', prompt: 'Judge.', cwd: root };
+  assert.throws(() => buildAcpLaunch(options), /caller-owned sterile/);
+  const workspace = createAcpWorkspace();
+  try {
+    const launch = buildAcpLaunch({ ...options, cwd: workspace.path, workspace });
+    writeFileSync(resolve(workspace.path, 'SKILL.md'), 'ambient instruction');
+    await assert.rejects(executeAcp(launch), /must contain only its Git boundary/);
+  } finally { workspace.dispose(); }
+  const disposed = createAcpWorkspace();
+  const launch = buildAcpLaunch({ ...options, cwd: disposed.path, workspace: disposed });
+  disposed.dispose();
+  await assert.rejects(executeAcp(launch), /active, caller-owned/);
+  assert.throws(() => buildAcpLaunch({ ...options, workspace: { path: root } }), /caller-owned sterile/);
+});
+
+for (const client of ['claude', 'copilot']) test(`${client} judge transport uses its supplied sterile cwd and preserves cleanup warnings`, async () => {
+  const workspace = createAcpWorkspace();
+  try {
+    const launch = buildAcpLaunch({
+      client, mode: 'judge', profile: 'ai-evals-judge',
+      cwd: workspace.path, workspace, prompt: 'Judge.', model: 'synthetic-model',
+    });
+    let home;
+    const result = await executeAcp(launch, {
+      prepareEnvironment: (selected) => {
+        assert.equal(selected, client);
+        const isolated = prepareAcpEnvironment(client, { credentials: {} });
+        home = isolated.home;
+        return { ...isolated, cleanup: () => { isolated.cleanup(); return 'synthetic home cleanup warning'; } };
+      },
+      spawnProcess: (command, args, options) => {
+        assert.equal(command, launch.command);
+        assert.deepEqual(args, launch.args);
+        return spawn(process.execPath, [fake, '--mode=judge-workspace', `--version=${launch.expectedAgentVersion}`], options);
+      },
+    });
+    assert.equal(result.complete, true, result.errors.join('; '));
+    assert.deepEqual(JSON.parse(result.finalText), { cwd: workspace.path, sessionCwd: workspace.path, files: ['.git'] });
+    assert.deepEqual(result.cleanupWarnings, ['synthetic home cleanup warning']);
+    assert.equal(existsSync(home), false);
+    assert.equal(existsSync(workspace.path), true, 'the transport must not dispose caller resources');
+  } finally { workspace.dispose(); }
+});
+
+test('judge transport rejects observed tool calls, permission attempts, and mismatched versions', async () => {
+  for (const [mode, version, expected] of [
+    ['normal', ACP_CLIENTS.copilot.expectedVersion, /tool calls or permission requests/],
+    ['permission-only', ACP_CLIENTS.copilot.expectedVersion, /tool calls or permission requests/],
+    ['normal', 'unsupported', /requires agent/],
+  ]) {
+    const workspace = createAcpWorkspace();
+    try {
+      const launch = buildAcpLaunch({ client: 'copilot', mode: 'judge', profile: 'ai-evals-judge',
+        cwd: workspace.path, workspace, prompt: 'Judge.', model: 'synthetic-model' });
+      const result = await executeAcp(launch, {
+        prepareEnvironment: () => prepareAcpEnvironment('copilot', { credentials: {} }),
+        spawnProcess: (_command, _args, options) => spawn(process.execPath, [fake, `--mode=${mode}`, `--version=${version}`], options),
+      });
+      assert.equal(result.complete, false);
+      assert.match(result.errors.join('; '), expected);
+      if (version === 'unsupported') assert.equal(result.raw.some((event) => event.method === 'session/prompt'), false);
+      if (mode === 'permission-only') {
+        assert.equal(result.toolCalls.length, 0);
+        assert.ok(result.raw.some((event) => event.result?.outcome?.outcome === 'cancelled'));
+      }
+    } finally { workspace.dispose(); }
+  }
+});
+
 test('missing ACP executable returns an actionable client, profile and path error', async () => {
   const executable = resolve(root, 'missing-acp.exe');
   const result = await executeAcp(fakeOptions('normal', { command: executable }));
@@ -181,7 +292,7 @@ test('isolated-home cleanup errors are returned without mutating the frozen tran
     executeConfigured: async () => transcript,
   });
   assert.notEqual(result, transcript);
-  assert.equal(result.cleanupError, 'locked home');
+  assert.match(result.cleanupWarnings.join('; '), /locked home/);
   assert.equal(result.finalText, 'ok');
   assert.equal(Object.isFrozen(transcript), true);
 });

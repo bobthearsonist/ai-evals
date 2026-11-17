@@ -149,6 +149,26 @@ test('the rejected attempt stays archived when the credential cannot be resolved
   assert.equal(trace.authRetry.transcript.finalText, 'Failed to authenticate: OAuth token revoked.');
 });
 
+test('a rejected session whose temporary state could not be removed is not retried and stops the run', async (t) => {
+  const fixture = setup(t);
+  let starts = 0;
+  const runner = createAcpRunner({
+    client: 'claude',
+    checkRuntime: () => ({ authentication: 'not checked; offline test' }),
+    execute: async () => { starts++; return { ...rejection(), cleanupWarnings: ['synthetic locked home'] }; },
+  });
+  const { result } = await run(runner, fixture, { runs: 2, ablation: 'with-without', concurrency: 1 });
+  assert.equal(starts, 1);
+  assert.equal(result.sessions, 1);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.caveats.some((caveat) => /started once more/.test(caveat)), false);
+  const { trace, receipt } = readArchive(fixture.root, 'with-1');
+  assert.equal(receipt.authRetry, undefined);
+  assert.equal(trace.authRetry, undefined);
+  assert.deepEqual(receipt.cleanupWarnings, ['synthetic locked home']);
+  assert.match(receipt.cleanupError, /synthetic locked home/);
+});
+
 test('protocol failures other than authentication are never retried', async (t) => {
   const fixture = setup(t);
   let starts = 0;

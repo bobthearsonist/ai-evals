@@ -186,7 +186,7 @@ for (const failedCleanup of ['workspace', 'home']) test(`ACP runner preserves co
         workspaces.push(cwd);
         calls++;
         return { finalText: 'hello', toolCalls: [], raw: '', complete: true, errors: [],
-          ...(failedCleanup === 'home' ? { cleanupError: 'locked home' } : {}) };
+          ...(failedCleanup === 'home' ? { cleanupWarnings: ['locked home'] } : {}) };
       },
       cleanup: (path) => {
         if (failedCleanup === 'workspace') throw new Error('locked workspace');
@@ -247,7 +247,8 @@ test('returned cleanup warnings preserve completed receipts and stop remaining s
     const cases = compileFeature(feature, { uri: 'transport.feature' });
     const runner = createAcpRunner({
       client: 'copilot', launch: () => ({}),
-      execute: async () => ({ finalText: 'hello world', toolCalls: [], raw: [], complete: true, errors: [] }),
+      execute: async () => ({ finalText: 'hello world', toolCalls: [], raw: [], complete: true, errors: [],
+        cleanupWarnings: ['home cleanup warning'] }),
       cleanup: (workspace) => {
         rmSync(workspace, { recursive: true, force: true });
         return 'synthetic EBUSY cleanup warning';
@@ -262,6 +263,7 @@ test('returned cleanup warnings preserve completed receipts and stop remaining s
     const receipt = JSON.parse(readFileSync(join(root, 'traces', 'greeting', 'with-1.jsonl.receipt.json'), 'utf8'));
     assert.equal(receipt.valid, true);
     assert.match(receipt.cleanupError, /EBUSY/);
+    assert.deepEqual(receipt.cleanupWarnings, ['home cleanup warning', 'synthetic EBUSY cleanup warning']);
     assert.equal(existsSync(join(root, 'traces', 'greeting', 'without-1.jsonl')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,11 +1,9 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { client as createClient, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
-import { buildAcpLaunch, isBuiltAcpLaunch, validateAcpProfile } from './acp-profiles.mjs';
-import { cleanupAcpDirectory, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from './acp-isolation.mjs';
+import { assertAcpLaunchWorkspace, buildAcpLaunch, isBuiltAcpLaunch, validateAcpProfile } from './acp-profiles.mjs';
+import { prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials, withAcpCleanup } from './acp-isolation.mjs';
+import { acpAnswerText } from './acp-clients.mjs';
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -79,23 +77,6 @@ function updateToolCalls(toolCalls, update) {
   toolCalls.set(id, existing);
 }
 
-export function acpAnswerText(events, fallback) {
-  const copilot = events.some((event) => event.method === 'initialize'
-    && event.result?.agentInfo?.name === 'Copilot'
-    && event.result.agentInfo.version === '1.0.102');
-  const chunks = events.filter((event) => event.method === 'session/update'
-    && event.params?.update?.sessionUpdate === 'agent_message_chunk'
-    && event.params.update.content?.type === 'text')
-    .map((event) => event.params.update.content.text);
-  // This pinned runtime emits its tool-filter notice as a standalone first
-  // message chunk, without a newline. Preserve it in raw evidence, not answers.
-  if (copilot && chunks.length > 1
-    && /^Info: Disabled tools: [a-z_]+(?:, [a-z_]+)*$/.test(chunks[0])) {
-    return chunks.slice(1).join('');
-  }
-  return fallback;
-}
-
 function toResult({ text, toolCalls, raw, complete, usage, model, stopReason, errors }) {
   return Object.freeze({
     finalText: text,
@@ -142,24 +123,13 @@ function assertExecutionOptions(options) {
   if (typeof options.prompt !== 'string' || !options.prompt) throw new TypeError('ACP prompt is required');
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) throw new TypeError('ACP timeoutMs must be positive');
 
-  if (options.mode === 'judge') {
-    const isolation = options.judgeIsolation;
-    if (
-      options.profile !== 'ai-evals-judge' ||
-      isolation?.profile !== 'ai-evals-judge' ||
-      isolation?.enforced !== true ||
-      isolation?.tools !== false ||
-      isolation?.skills !== false ||
-      isolation?.mcp !== false
-    ) {
-      throw new Error('Judge ACP execution requires the built-in ai-evals-judge profile');
-    }
-  }
+  assertAcpLaunchWorkspace(options);
 }
 
 export {
   buildAcpLaunch,
   validateAcpProfile,
+  acpAnswerText,
 };
 
 export async function executeAcp(options, {
@@ -169,35 +139,14 @@ export async function executeAcp(options, {
   prepareEnvironment = (client) => prepareAcpEnvironment(client, { credentials: resolveCredentials(client) }),
   executeConfigured = executeConfiguredAcp,
   captureInstructions = readCopilotInstructionEvidence,
+  spawnProcess = spawn,
 } = {}) {
   assertExecutionOptions(options);
-  let workspace;
-  try {
-    if (options.mode === 'judge' && options.isolatedClient === 'copilot') {
-      workspace = mkdtempSync(join(tmpdir(), 'ai-evals-acp-judge-'));
-      execFileSync('git', ['init', '--quiet', workspace], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      options = buildAcpLaunch({
-        client: 'copilot', mode: 'judge', profile: 'ai-evals-judge',
-        command: options.command, cwd: workspace, model: options.model,
-        prompt: options.prompt, timeoutMs: options.timeoutMs,
-      });
-    }
-    return await executeIsolatedAcp(options, { prepareEnvironment, executeConfigured, captureInstructions });
-  } finally {
-    if (workspace) cleanupAcpDirectory(workspace);
-  }
-}
-
-async function executeIsolatedAcp(options, { prepareEnvironment, executeConfigured, captureInstructions }) {
   const isolated = options.isolatedClient ? prepareEnvironment(options.isolatedClient) : null;
-  let transcript;
-  let failure;
-  try {
-    transcript = await executeConfigured(options, isolated?.env ?? { ...process.env, ...(options.env ?? {}) });
-  } catch (error) {
-    failure = error;
-  }
-  if (transcript && isolated && options.isolatedClient === 'copilot') {
+  return withAcpCleanup(async () => {
+    const transcript = await executeConfigured(options, isolated?.env ?? { ...process.env, ...(options.env ?? {}) }, spawnProcess);
+    if (!isolated || options.isolatedClient !== 'copilot') return transcript;
+    // The native session log lives in the isolated home, so read it before cleanup.
     const created = Array.isArray(transcript.raw)
       ? transcript.raw.find((event) => event.method === 'session/new' && event.direction === 'in' && event.result?.sessionId)
       : null;
@@ -209,19 +158,11 @@ async function executeIsolatedAcp(options, { prepareEnvironment, executeConfigur
     } catch {
       nativeInstructions = { status: 'unavailable', reason: 'Native instruction evidence capture failed' };
     }
-    transcript = { ...transcript, nativeInstructions };
-  }
-  try {
-    isolated?.cleanup();
-  } catch (error) {
-    if (failure) throw new AggregateError([failure, error], `ACP execution and isolated-home cleanup failed: ${failure.message}; ${error.message}`);
-    transcript = { ...transcript, cleanupError: error.message };
-  }
-  if (failure) throw failure;
-  return transcript;
+    return { ...transcript, nativeInstructions };
+  }, () => isolated?.cleanup());
 }
 
-async function executeConfiguredAcp(options, environment) {
+async function executeConfiguredAcp(options, environment, spawnProcess) {
   const raw = [];
   const errors = [];
   const text = [];
@@ -236,7 +177,7 @@ async function executeConfiguredAcp(options, environment) {
 
   let child;
   try {
-    child = spawn(options.command, options.args, {
+    child = spawnProcess(options.command, options.args, {
       cwd: options.cwd,
       env: environment,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -416,10 +357,11 @@ async function executeConfiguredAcp(options, environment) {
   if (stderr.trim() && errors.length) {
     record(raw, { direction: 'stderr', message: stderr.trim() });
   }
-  if (options.mode === 'judge' && toolCalls.size > 0) {
-    errors.push(new Error('Judge ACP profile emitted tool calls despite its tool-free configuration'));
+  if (options.mode === 'judge' && (toolCalls.size > 0
+    || raw.some((event) => event.direction === 'in' && event.method === 'session/request_permission'))) {
+    errors.push(new Error('Judge ACP profile emitted tool calls or permission requests despite its exclusion configuration'));
     complete = false;
-    record(raw, { direction: 'error', phase: 'judge-isolation', message: 'tool calls observed in judge session' });
+    record(raw, { direction: 'error', phase: 'judge-isolation', message: 'tool calls or permission requests observed in judge session' });
   }
 
   return toResult({

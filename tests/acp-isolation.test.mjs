@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertNoManagedClaudeSettings, checkAcpRuntime, cleanupAcpDirectory, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from '../local/acp-isolation.mjs';
+import { assertNoManagedClaudeSettings, checkAcpRuntime, cleanupAcpDirectory, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials, withAcpCleanup } from '../local/acp-isolation.mjs';
+import { createAcpWorkspace } from '../local/acp-workspace.mjs';
+import { ACP_CLIENTS } from '../local/acp-clients.mjs';
 
 test('instruction delivery requires native model-input events, not staged bytes or tool output', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'native-instructions-'));
@@ -48,7 +50,7 @@ test('exhausted temporary cleanup is reported as a warning without throwing', ()
 });
 
 test('Copilot preflight allows cold extraction without accepting a different runtime', () => {
-  const launch = { isolatedClient: 'copilot', command: 'copilot.exe', expectedAgentVersion: '1.0.102' };
+  const launch = { isolatedClient: 'copilot', command: 'copilot.exe', expectedAgentVersion: ACP_CLIENTS.copilot.expectedVersion };
   const exec = (_command, _args, options) => {
     assert.ok(options.timeout >= 60_000);
     assert.equal(options.env.COPILOT_GITHUB_TOKEN, undefined);
@@ -59,6 +61,47 @@ test('Copilot preflight allows cold extraction without accepting a different run
     exec: () => '1.0.112',
     resolveCredentials: () => assert.fail('must reject before credential lookup'),
   }), /must be CLI version 1.0.102/);
+});
+
+test('workspace setup failure disposes the owned directory and retains cleanup diagnostics', () => {
+  let path;
+  assert.throws(() => createAcpWorkspace({
+    exec: (_command, args, options) => {
+      path = args.at(-1);
+      assert.ok(args.includes('init.templateDir='));
+      assert.equal(Object.keys(options.env).some((key) => key.toUpperCase().startsWith('GIT_')), false);
+      throw new Error('git init failed');
+    },
+    cleanup: (directory) => {
+      assert.equal(directory, path);
+      cleanupAcpDirectory(directory);
+      return 'cleanup warning';
+    },
+  }), (error) => {
+    assert.match(error.message, /git init failed/);
+    assert.deepEqual(error.cleanupWarnings, ['cleanup warning']);
+    return true;
+  });
+  assert.equal(existsSync(path), false);
+});
+
+test('cleanup diagnostics never replace completed output or the original execution failure', async () => {
+  const result = await withAcpCleanup(
+    async () => Object.freeze({ complete: false, finalText: 'partial answer', errors: ['timeout'] }),
+    () => { throw new Error('locked'); },
+  );
+  assert.equal(result.complete, false);
+  assert.equal(result.finalText, 'partial answer');
+  assert.deepEqual(result.errors, ['timeout']);
+  assert.match(result.cleanupWarnings[0], /locked/);
+  await assert.rejects(withAcpCleanup(
+    async () => { throw new Error('original failure'); },
+    () => 'cleanup warning',
+  ), (error) => {
+    assert.equal(error.message, 'original failure');
+    assert.deepEqual(error.cleanupWarnings, ['cleanup warning']);
+    return true;
+  });
 });
 
 test('managed Claude settings fail closed without exposing their values', () => {

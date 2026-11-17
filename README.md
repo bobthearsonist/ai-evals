@@ -492,13 +492,19 @@ caveats give the number of retried sessions. Each retry starts one session beyon
 the approved count. Missing usage/cost is `null`, not zero. ACP does not provide an OS
 sandbox, prove that ambient MCP/configuration is disabled, or enforce a
 hard spend cap; spend-cap flags are rejected for this transport.
-Native launch profiles must verify the required isolation controls before
+Native launch profiles require the configured exclusion controls before
 inference. Unsupported controls cause refusal, not a less-isolated fallback.
+Capabilities named `tool-exclusion`, `skill-exclusion`, and `mcp-exclusion`
+describe configuration, not runtime guarantees. No profile advertises the
+stronger `tool-free`, `skills-free`, or `mcp-free` capabilities.
 Offline fake-server success is not native-runtime acceptance.
 Copilot preflight allows 60 seconds for a cold native-package extraction.
 Temporary-directory cleanup retries Windows file locks with bounded backoff.
-Exhausted cleanup is recorded without discarding a completed answer, and the run
-stops as partial before starting another session.
+Exhausted cleanup is recorded in execution results, candidate receipts, and
+judge assessments without discarding a completed answer; a candidate run then
+stops as partial before starting another session. Under `--concurrency`,
+sessions already in flight finish and are archived, and an `auth_required`
+session whose temporary state could not be removed is not retried.
 The pinned Copilot runtime's standalone tool-filter notice remains in raw
 protocol evidence but is excluded from candidate and judge answer text.
 The built-in **candidate** profiles use Copilot CLI **1.0.102** or the package's
@@ -523,10 +529,15 @@ credentials only in the child environment. No credential file is copied.
 Claude refuses active machine-managed settings rather than bypassing policy.
 OpenCode remains unsupported by standard entrypoints.
 
-The tool-free `ai-evals-judge` profile supports both Claude and Copilot.
-Copilot judges run with an empty tool allowlist in a fresh temporary Git
-workspace and home, with custom instructions and built-in MCPs disabled.
-Observed judge tool calls invalidate the assessment. Use `judge RUN_DIR
+The `ai-evals-judge` exclusion profile supports both Claude and Copilot.
+The judge caller owns a fresh temporary Git workspace for either client, and
+the launch builder and executor reject unowned, disposed, or nonempty judge
+workspaces. A caller's `cwd` is not used for judging. Each client gets a sterile
+home; Copilot requests an empty tool allowlist with custom instructions and
+built-in MCPs disabled. The isolation metadata says `enforced: false` and
+identifies the configured controls and post-hoc audit, not a sandbox guarantee.
+Observed judge tool calls or permission requests invalidate the assessment.
+Use `judge RUN_DIR
 --client copilot --model MODEL_ID --exe PATH --approve-sessions N` to select
 the pinned native executable; the library accepts the same optional `exe`.
 An executable override does not relax version, model, or isolation checks.
@@ -616,7 +627,7 @@ Judge output must be strict
 exactly once. The host aggregates fail before abstain before pass; pass/fail requires exact evidence quotes
 from the answer. Evidence is trimmed and matching surrounding straight or smart
 quote wrappers are removed before exact-match verification. Invalid, missing or unsupported output abstains rather than
-passing. A native profile unable to verify tool/skill/MCP exclusion refuses.
+passing. A native profile unable to configure tool/skill/MCP exclusion refuses.
 There is no retry or implicit model selection. `--dry-run` reports the exact
 eligible session count without inference or assessment writes.
 
@@ -636,9 +647,12 @@ mapped rubrics; all nine produced valid, exact-evidence assessments (eight
 `pass`, one `fail`). This verifies the exercised archive-to-judge execution
 path only, not judge agreement acceptance or cross-provider quality.
 Built-in judge profiles support Claude and Copilot using their pinned runtimes
-and sterile homes, with tools, skills, MCP and project settings disabled.
-Claude requires adapter version `0.94.0`; Copilot requires CLI version `1.0.102`.
+and sterile homes/workspaces, requesting disabled tools, skills, MCP and project
+settings, with observed tool use rejected after execution. Runtime versions and
+answer-normalization policy are defined together in `local/acp-clients.mjs`;
+Claude's version comes from the pinned adapter dependency in `package.json`.
 Both require confirmation of the requested model before the prompt is sent.
+The assessment signature includes the runtime pin and isolation policy.
 Profile support alone is not evidence of live judge accuracy or agreement.
 Missing executables, version mismatches and unconfirmed models fail closed.
 

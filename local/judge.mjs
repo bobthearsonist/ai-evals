@@ -4,6 +4,10 @@ import { mkdir, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import manifest from '../package.json' with { type: 'json' };
+import { acpClient, judgeIsolationFor } from './acp-clients.mjs';
+import { buildAcpLaunch } from './acp-profiles.mjs';
+import { createAcpWorkspace } from './acp-workspace.mjs';
+import { withAcpCleanup } from './acp-isolation.mjs';
 
 export const JUDGE_PROFILE = Object.freeze({
   id: 'ai-evals-judge',
@@ -95,7 +99,8 @@ export function judgePolicySha256(policy) {
 
 export function judgeSignature({ client, model, timeoutMs = 120_000 }) {
   return hash(JSON.stringify({
-    protocol: 2, prompt: JUDGE_PROMPT_SHA256, profile: JUDGE_PROFILE,
+    protocol: 3, prompt: JUDGE_PROMPT_SHA256, profile: JUDGE_PROFILE,
+    isolation: judgeIsolationFor(client), agentVersion: acpClient(client)?.expectedVersion,
     dependencies: manifest.dependencies, client, model, timeoutMs,
   }));
 }
@@ -245,39 +250,15 @@ function assertApproval(approveSessions, expected) {
   }
 }
 
-function hasVerifiedJudgeIsolation(launch) {
-  const isolation = launch?.judgeIsolation;
-  return launch?.mode === 'judge'
-    && isolation?.profile === JUDGE_PROFILE.id
-    && isolation?.enforced === true
-    && isolation?.tools === false
-    && isolation?.skills === false
-    && isolation?.mcp === false;
-}
-
-async function executeWithAcp({ client, model, cwd, prompt, timeoutMs, exe }) {
+async function executeWithAcp(options) {
   let acp;
   try {
     acp = await import('./acp.mjs');
   } catch {
     throw new Error('ACP judge transport is unavailable; refusing to use an unverified fallback');
   }
-  if (typeof acp.buildAcpLaunch !== 'function' || typeof acp.executeAcp !== 'function') {
+  if (typeof acp.executeAcp !== 'function') {
     throw new Error('ACP judge transport does not expose the required launch and execute interfaces');
-  }
-  const options = await acp.buildAcpLaunch({
-    client,
-    mode: 'judge',
-    model,
-    cwd,
-    prompt,
-    timeoutMs,
-    profile: JUDGE_PROFILE.id,
-    requiredCapabilities: ['tool-free', 'skills-free', 'mcp-free', 'fixed-model'],
-    ...(exe ? { command: exe } : {}),
-  });
-  if (!hasVerifiedJudgeIsolation(options)) {
-    throw new Error('ACP runtime cannot verify a tool-, skill-, and MCP-free judge profile');
   }
   return acp.executeAcp(options);
 }
@@ -331,6 +312,7 @@ function makeAssessment({ answer, policy, model, client, timeoutMs, execution, c
       mcp: JUDGE_PROFILE.mcp,
       timeoutMs,
       retries: 0,
+      isolation: judgeIsolationFor(client),
     },
     verdict: checked.judgement?.verdict ?? null,
     rationale: checked.judgement?.rationale ?? null,
@@ -340,6 +322,7 @@ function makeAssessment({ answer, policy, model, client, timeoutMs, execution, c
     reason: checked.reason ?? null,
     rawOutput: checked.rawOutput ?? execution?.finalText ?? null,
     usage: checked.usage ?? execution?.usage ?? null,
+    cleanupWarnings: execution?.cleanupWarnings ?? checked.cleanupWarnings ?? [],
   };
   if (checked.schemaErrors) details.schemaErrors = checked.schemaErrors;
   return details;
@@ -347,7 +330,7 @@ function makeAssessment({ answer, policy, model, client, timeoutMs, execution, c
 
 export async function judgeAnswer({
   answer, rubric, policy, model, client, approveSessions, execute, exe,
-  cwd = process.cwd(), timeoutMs = 120_000, archiveDir,
+  timeoutMs = 120_000, archiveDir, workspaceFactory = createAcpWorkspace,
 } = {}) {
   const candidate = candidateDetails(answer);
   if (candidate.reason) return { status: 'invalid', reason: candidate.reason, assessment: null, storedPath: null };
@@ -361,20 +344,23 @@ export async function judgeAnswer({
   let checked;
   try {
     const prompt = buildJudgePrompt({ answer, policy: context });
-    execution = execute
-      ? await execute({
-        client, mode: 'judge', model, cwd, prompt, timeoutMs,
+    const workspace = workspaceFactory();
+    execution = await withAcpCleanup(() => {
+      const launch = buildAcpLaunch({
+        client, mode: 'judge', model, cwd: workspace.path, workspace, prompt, timeoutMs,
         profile: JUDGE_PROFILE.id,
-        requiredCapabilities: ['tool-free', 'skills-free', 'mcp-free', 'fixed-model'],
+        requiredCapabilities: ['tool-exclusion', 'skill-exclusion', 'mcp-exclusion', 'fixed-model'],
         ...(exe ? { command: exe } : {}),
-      })
-      : await executeWithAcp({ client, model, cwd, prompt, timeoutMs, exe });
+      });
+      return (execute ?? executeWithAcp)(launch);
+    }, workspace.dispose);
     checked = validateExecution(execution, candidate.text, model, context);
   } catch (error) {
     checked = {
       reason: error instanceof Error ? error.message : 'judge execution failed',
       rawOutput: error?.finalText ?? null,
       usage: error?.usage ?? null,
+      cleanupWarnings: error?.cleanupWarnings ?? [],
     };
   }
 
@@ -393,7 +379,7 @@ export async function judgeAnswer({
 
 export async function judgeArchivedRun({
   answers, rubric, cases, model, client, approveSessions, execute, exe,
-  cwd = process.cwd(), timeoutMs = 120_000, archiveDir, caseIds,
+  timeoutMs = 120_000, archiveDir, caseIds,
 } = {}) {
   const plan = planJudgeRequests({ answers, rubric, cases, caseIds });
   assertApproval(approveSessions, plan.plannedSessions);
@@ -408,7 +394,6 @@ export async function judgeArchivedRun({
       approveSessions: 1,
       execute,
       exe,
-      cwd,
       timeoutMs,
       archiveDir,
     });

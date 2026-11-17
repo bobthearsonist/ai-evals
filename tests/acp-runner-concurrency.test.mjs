@@ -164,6 +164,54 @@ test('ACP runner with concurrency starts no session after a failure and archives
   assert.match(c.partialReason, /fake transport failure/);
 });
 
+test('ACP runner with concurrency stops scheduling after a cleanup failure and archives the sessions in flight', async (t) => {
+  const { root, source, cases } = setup(t, ['alpha']);
+  const events = [];
+  let calls = 0;
+  let cleanups = 0;
+  let firstDisposed;
+  const disposed = new Promise((resolve) => { firstDisposed = resolve; });
+  const runner = createAcpRunner({
+    client: 'copilot', launch: (options) => options,
+    cleanup: (path) => {
+      rmSync(path, { recursive: true, force: true });
+      if (++cleanups > 1) return null;
+      events.push('cleanup failed 1');
+      firstDisposed();
+      return 'synthetic locked workspace';
+    },
+    execute: async () => {
+      const call = ++calls;
+      events.push(`start ${call}`);
+      // The second session is still in flight when the first one's cleanup fails.
+      if (call > 1) await within(disposed, 1_000);
+      await delay(5);
+      events.push(`end ${call}`);
+      return answer('hello');
+    },
+  });
+  const prepared = runner.prepare({ outDir: root, skillName: 'demo', skillSourceDir: source, cases });
+  const result = await runner.run(cases, {
+    ...prepared, outputDir: join(root, 'eval-output'), runs: 3, ablation: 'with-without', model: 'fake-model', concurrency: 2,
+  });
+  assert.deepEqual(events, ['start 1', 'start 2', 'end 1', 'cleanup failed 1', 'end 2']);
+  assert.equal(result.sessions, 2);
+  assert.equal(result.status, 'partial');
+  assert.match(result.caveats.at(-1), /cleanup failed: synthetic locked workspace/);
+  assert.deepEqual(readdirSync(join(root, 'traces', 'alpha')).sort(), [
+    'with-1.jsonl', 'with-1.jsonl.receipt.json', 'without-1.jsonl', 'without-1.jsonl.receipt.json',
+  ]);
+  const first = readReceipt(root, 'alpha', 'with-1');
+  assert.equal(first.valid, true, 'a completed answer is kept');
+  assert.deepEqual(first.cleanupWarnings, ['synthetic locked workspace']);
+  assert.equal(first.cleanupError, 'synthetic locked workspace');
+  const second = readReceipt(root, 'alpha', 'without-1');
+  assert.equal(second.valid, true);
+  assert.equal(second.cleanupError, undefined);
+  assert.deepEqual(result.cases[0].withRuns, [1]);
+  assert.equal(result.cases[0].partial, true);
+});
+
 test('concurrent sessions each stage their own copy of context, instruction file and dependencies', async (t) => {
   const { root, source, cases } = setup(t, ['alpha', 'beta']);
   const dependency = join(root, 'helper');
