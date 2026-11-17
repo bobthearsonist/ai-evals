@@ -50,6 +50,19 @@ export function readCopilotInstructionEvidence({ cwd, copilotHome, sessionId }) 
   }
 }
 
+// Bounded removal that reports exhaustion instead of throwing, so a completed
+// answer or an original failure is never replaced by a held Windows lock.
+export function cleanupAcpDirectory(path, { remove = removeTemporaryDirectory, warn = console.warn } = {}) {
+  try {
+    remove(path);
+    return null;
+  } catch (error) {
+    const warning = `ACP temporary directory cleanup failed: ${path} (${error.code ?? error.message})`;
+    warn(warning);
+    return warning;
+  }
+}
+
 export function resolveAcpCredentials(client, {
   env = process.env,
   home = homedir(),
@@ -138,7 +151,7 @@ export function prepareAcpEnvironment(client, { env = process.env, credentials =
       cleanup() { removeTemporaryDirectory(home); },
     };
   } catch (error) {
-    removeTemporaryDirectory(home);
+    cleanupAcpDirectory(home);
     throw error;
   }
 }
@@ -154,7 +167,7 @@ export function checkAcpRuntime(launch, {
       let version;
       try {
         version = exec(launch.command, ['--version', '--no-auto-update'], {
-          env: isolated.env, encoding: 'utf8', timeout: 10_000,
+          env: isolated.env, encoding: 'utf8', timeout: 60_000,
           stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
         });
       } catch (error) {

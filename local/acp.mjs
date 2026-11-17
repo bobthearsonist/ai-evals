@@ -1,8 +1,11 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { client as createClient, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import { buildAcpLaunch, isBuiltAcpLaunch, validateAcpProfile } from './acp-profiles.mjs';
-import { prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from './acp-isolation.mjs';
+import { cleanupAcpDirectory, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from './acp-isolation.mjs';
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -74,6 +77,23 @@ function updateToolCalls(toolCalls, update) {
   const existing = toolCalls.get(id) ?? { id };
   Object.assign(existing, update);
   toolCalls.set(id, existing);
+}
+
+export function acpAnswerText(events, fallback) {
+  const copilot = events.some((event) => event.method === 'initialize'
+    && event.result?.agentInfo?.name === 'Copilot'
+    && event.result.agentInfo.version === '1.0.102');
+  const chunks = events.filter((event) => event.method === 'session/update'
+    && event.params?.update?.sessionUpdate === 'agent_message_chunk'
+    && event.params.update.content?.type === 'text')
+    .map((event) => event.params.update.content.text);
+  // This pinned runtime emits its tool-filter notice as a standalone first
+  // message chunk, without a newline. Preserve it in raw evidence, not answers.
+  if (copilot && chunks.length > 1
+    && /^Info: Disabled tools: [a-z_]+(?:, [a-z_]+)*$/.test(chunks[0])) {
+    return chunks.slice(1).join('');
+  }
+  return fallback;
 }
 
 function toResult({ text, toolCalls, raw, complete, usage, model, stopReason, errors }) {
@@ -151,6 +171,24 @@ export async function executeAcp(options, {
   captureInstructions = readCopilotInstructionEvidence,
 } = {}) {
   assertExecutionOptions(options);
+  let workspace;
+  try {
+    if (options.mode === 'judge' && options.isolatedClient === 'copilot') {
+      workspace = mkdtempSync(join(tmpdir(), 'ai-evals-acp-judge-'));
+      execFileSync('git', ['init', '--quiet', workspace], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      options = buildAcpLaunch({
+        client: 'copilot', mode: 'judge', profile: 'ai-evals-judge',
+        command: options.command, cwd: workspace, model: options.model,
+        prompt: options.prompt, timeoutMs: options.timeoutMs,
+      });
+    }
+    return await executeIsolatedAcp(options, { prepareEnvironment, executeConfigured, captureInstructions });
+  } finally {
+    if (workspace) cleanupAcpDirectory(workspace);
+  }
+}
+
+async function executeIsolatedAcp(options, { prepareEnvironment, executeConfigured, captureInstructions }) {
   const isolated = options.isolatedClient ? prepareEnvironment(options.isolatedClient) : null;
   let transcript;
   let failure;
@@ -385,7 +423,7 @@ async function executeConfiguredAcp(options, environment) {
   }
 
   return toResult({
-    text: text.join(''), toolCalls, raw, complete: complete && errors.length === 0, usage, model, stopReason,
+    text: acpAnswerText(raw, text.join('')), toolCalls, raw, complete: complete && errors.length === 0, usage, model, stopReason,
     errors: contextualizeExecutionErrors(options, errors),
   });
 }

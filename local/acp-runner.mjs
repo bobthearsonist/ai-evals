@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { authenticationRequired, executeAcp } from './acp.mjs';
+import { acpAnswerText, authenticationRequired, executeAcp } from './acp.mjs';
 import { buildAcpLaunch } from './acp-profiles.mjs';
 import { checkAcpRuntime } from './acp-isolation.mjs';
 import { CLIENT_STATUS, makeRunResult, registerRunner, validateCapabilities, validateCase } from './contract.mjs';
@@ -81,6 +81,7 @@ function sumReportedUsdCosts(receipts) {
 function gradingTranscript(transcript) {
   return {
     ...transcript,
+    finalText: acpAnswerText(protocolEvents(transcript.raw), transcript.finalText),
     transport: 'acp',
     toolCalls: toolCallsWithRawEvidence(transcript).map((call) => {
       // Copilot omits native tool names; identify Skill only by its exact
@@ -267,9 +268,13 @@ export function createAcpRunner({
           receipt.error = error.message;
           stop = error.message;
         } finally {
-          try { cleanup(workspace); } catch (error) {
-            receipt.cleanupError = error.message;
-            stop = `workspace cleanup failed: ${error.message}`;
+          // A cleanup may throw or return a warning; either way the completed
+          // receipt is kept and no further session starts.
+          let cleanupFailure;
+          try { cleanupFailure = cleanup(workspace) || null; } catch (error) { cleanupFailure = error.message; }
+          if (cleanupFailure) {
+            receipt.cleanupError = receipt.cleanupError ? `${receipt.cleanupError}; ${cleanupFailure}` : cleanupFailure;
+            stop = `workspace cleanup failed: ${cleanupFailure}`;
           }
           if (!existsSync(path)) writeFileSync(path, JSON.stringify({
             type: 'ai-evals.acp', schemaVersion: 1,
