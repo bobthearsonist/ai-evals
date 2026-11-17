@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertNoManagedClaudeSettings, checkAcpRuntime, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from '../local/acp-isolation.mjs';
+import { assertNoManagedClaudeSettings, checkAcpRuntime, cleanupAcpDirectory, prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from '../local/acp-isolation.mjs';
 
 test('instruction delivery requires native model-input events, not staged bytes or tool output', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'native-instructions-'));
@@ -29,6 +29,36 @@ test('instruction delivery requires native model-input events, not staged bytes 
   assert.equal(readCopilotInstructionEvidence({ ...options, sessionId: '..' }).status, 'unavailable');
   writeFileSync(path, 'not JSON');
   assert.equal(readCopilotInstructionEvidence(options).status, 'unavailable');
+});
+
+test('exhausted temporary cleanup is reported as a warning without throwing', () => {
+  const warnings = [];
+  const path = join('temporary', 'owned-directory');
+  const warning = cleanupAcpDirectory(path, {
+    // Stands in for the bounded retry in removeTemporaryDirectory giving up.
+    remove: (actual) => {
+      assert.equal(actual, path);
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    },
+    warn: (message) => warnings.push(message),
+  });
+  assert.match(warning, /EBUSY/);
+  assert.deepEqual(warnings, [warning]);
+  assert.equal(cleanupAcpDirectory(path, { remove: () => {}, warn: () => assert.fail('unexpected warning') }), null);
+});
+
+test('Copilot preflight allows cold extraction without accepting a different runtime', () => {
+  const launch = { isolatedClient: 'copilot', command: 'copilot.exe', expectedAgentVersion: '1.0.102' };
+  const exec = (_command, _args, options) => {
+    assert.ok(options.timeout >= 60_000);
+    assert.equal(options.env.COPILOT_GITHUB_TOKEN, undefined);
+    return '1.0.102';
+  };
+  assert.match(checkAcpRuntime(launch, { exec, resolveCredentials: () => ({}) }).authentication, /no model call/);
+  assert.throws(() => checkAcpRuntime(launch, {
+    exec: () => '1.0.112',
+    resolveCredentials: () => assert.fail('must reject before credential lookup'),
+  }), /must be CLI version 1.0.102/);
 });
 
 test('managed Claude settings fail closed without exposing their values', () => {
