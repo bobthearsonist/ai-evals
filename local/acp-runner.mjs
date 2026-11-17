@@ -1,10 +1,10 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
-import { acpAnswerText, authenticationRequired, executeAcp } from './acp.mjs';
+import { authenticationRequired, executeAcp } from './acp.mjs';
+import { acpAnswerText } from './acp-clients.mjs';
 import { buildAcpLaunch } from './acp-profiles.mjs';
 import { checkAcpRuntime } from './acp-isolation.mjs';
+import { createAcpWorkspace } from './acp-workspace.mjs';
 import { CLIENT_STATUS, makeRunResult, registerRunner, validateCapabilities, validateCase } from './contract.mjs';
 import { plannedSessions, prepareWorkspace } from './workspace.mjs';
 import { gradeTranscript, verdict } from './grade.mjs';
@@ -81,7 +81,6 @@ function sumReportedUsdCosts(receipts) {
 function gradingTranscript(transcript) {
   return {
     ...transcript,
-    finalText: acpAnswerText(protocolEvents(transcript.raw), transcript.finalText),
     transport: 'acp',
     toolCalls: toolCallsWithRawEvidence(transcript).map((call) => {
       // Copilot omits native tool names; identify Skill only by its exact
@@ -104,7 +103,10 @@ export function parseAcpTrace(text) {
     || typeof record.transcript?.finalText !== 'string'
     || !Array.isArray(record.transcript.toolCalls)
     || typeof record.transcript.complete !== 'boolean') throw new Error('invalid archived ACP transcript');
-  return gradingTranscript(record.transcript);
+  return gradingTranscript({
+    ...record.transcript,
+    finalText: acpAnswerText(protocolEvents(record.transcript.raw), record.transcript.finalText),
+  });
 }
 
 // A custom profile is explicit operator configuration, never verified native isolation.
@@ -123,6 +125,10 @@ export function createAcpRunner({
     ...options,
     ...(acpProfile ? { ...acpProfile, client: 'custom', profile: 'custom' } : {}),
   });
+  // A cleanup may throw or return a warning; both are recorded as a warning.
+  const disposeDirectory = (path) => {
+    try { return cleanup(path) || null; } catch (error) { return `workspace cleanup failed: ${error.message}`; }
+  };
   return registerRunner({
     id: client,
     transport: 'acp',
@@ -198,7 +204,7 @@ export function createAcpRunner({
       // A job owns its workspace, isolated home and trace path, so jobs share
       // nothing but the counters above and can run side by side.
       const runJob = async ({ c, repeat, arm }) => {
-        const workspace = mkdtempSync(join(tmpdir(), 'ai-evals-acp-workspace-'));
+        let workspace;
         const dir = join(dirname(outputDir), 'traces', c.id);
         mkdirSync(dir, { recursive: true });
         const path = join(dir, `${arm}-${repeat}.jsonl`);
@@ -206,23 +212,21 @@ export function createAcpRunner({
         let stop = null;
         let rejected = null;
         try {
-          // A real repository boundary prevents parent-directory configuration
-          // discovery even when the caller's temp directory is inside a repo.
-          execFileSync('git', ['init', '--quiet', workspace], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          workspace = createAcpWorkspace({ cleanup: disposeDirectory });
           // Context is environment in both arms of either suite subject; each
           // session gets its own copy, so concurrent sessions share no files.
-          if (contextSnapshot) cpSync(contextSnapshot, workspace, { recursive: true });
+          if (contextSnapshot) cpSync(contextSnapshot, workspace.path, { recursive: true });
           const instructions = armInstructions(arm);
-          if (instructions) cpSync(instructions, join(workspace, client === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'));
-          const skillsRoot = join(workspace, client === 'claude' ? '.claude' : '.github', 'skills');
+          if (instructions) cpSync(instructions, join(workspace.path, client === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'));
+          const skillsRoot = join(workspace.path, client === 'claude' ? '.claude' : '.github', 'skills');
           mkdirSync(skillsRoot, { recursive: true });
           // Dependencies are environment in both arms; ablation removes only the skill under test.
           for (const dependency of dependencies) cpSync(dependency.snapshot, join(skillsRoot, dependency.name), { recursive: true });
           if (armSkill(arm)) cpSync(skillSnapshot, join(skillsRoot, skillName), { recursive: true });
-          const fixtures = join(workspace, 'fixtures');
+          const fixtures = join(workspace.path, 'fixtures');
           if (c.fixtures) cpSync(fixtureSnapshot, fixtures, { recursive: true });
           const launchOptions = build({
-            client, mode: 'candidate', model, cwd: workspace, timeoutMs: timeoutSeconds * 1000,
+            client, mode: 'candidate', model, cwd: workspace.path, timeoutMs: timeoutSeconds * 1000,
             projectInstructions: Boolean(instructions),
             ...(armSkill(arm) ? { skillName } : {}),
             ...(dependencySkills.length ? { skillDependencies: dependencySkills } : {}),
@@ -232,7 +236,8 @@ export function createAcpRunner({
           receipt.started = true;
           sessions++;
           let captured = await execute(launchOptions);
-          if (authenticationRequired(captured) && !captured.cleanupError) {
+          // A cleanup warning stops the run, so such an attempt is not retried.
+          if (authenticationRequired(captured) && !captured.cleanupWarnings?.length) {
             // A rejected credential is an infrastructure fault: the agent stops
             // without a gradeable answer, so a second start cannot pick a better
             // score. Claude Code can revoke a session's OAuth token mid-run when
@@ -246,6 +251,7 @@ export function createAcpRunner({
             authRetries++;
             captured = await execute(launchOptions);
           }
+          if (captured.cleanupWarnings?.length) receipt.cleanupWarnings = [...captured.cleanupWarnings];
           writeFileSync(path, JSON.stringify({
             type: 'ai-evals.acp', schemaVersion: 1, transcript: captured, ...(rejected ? { authRetry: { transcript: rejected } } : {}),
           }) + '\n', { flag: 'wx' });
@@ -260,27 +266,24 @@ export function createAcpRunner({
             receipt.grade.errors?.map((error) => error.diagnostic).join('; ') || 'required grading evidence unavailable',
           );
           receipt.valid = true;
-          if (captured.cleanupError) {
-            receipt.cleanupError = `isolated-home cleanup failed: ${captured.cleanupError}`;
-            stop = receipt.cleanupError;
-          }
         } catch (error) {
           receipt.error = error.message;
+          if (error.cleanupWarnings?.length) receipt.cleanupWarnings = [...(receipt.cleanupWarnings ?? []), ...error.cleanupWarnings];
           stop = error.message;
         } finally {
-          // A cleanup may throw or return a warning; either way the completed
-          // receipt is kept and no further session starts.
-          let cleanupFailure;
-          try { cleanupFailure = cleanup(workspace) || null; } catch (error) { cleanupFailure = error.message; }
-          if (cleanupFailure) {
-            receipt.cleanupError = receipt.cleanupError ? `${receipt.cleanupError}; ${cleanupFailure}` : cleanupFailure;
-            stop = `workspace cleanup failed: ${cleanupFailure}`;
-          }
           if (!existsSync(path)) writeFileSync(path, JSON.stringify({
             type: 'ai-evals.acp', schemaVersion: 1,
             transcript: { finalText: '', toolCalls: [], raw: '', complete: false, errors: [receipt.error] },
             ...(rejected ? { authRetry: { transcript: rejected } } : {}),
           }) + '\n', { flag: 'wx' });
+          const cleanupWarning = workspace?.dispose();
+          if (cleanupWarning) receipt.cleanupWarnings = [...(receipt.cleanupWarnings ?? []), cleanupWarning];
+          if (receipt.cleanupWarnings?.length) {
+            // Keep the completed evidence, but start no further session while
+            // temporary state could not be removed.
+            receipt.cleanupError = receipt.cleanupWarnings.join('; ');
+            stop ??= `cleanup failed: ${receipt.cleanupError}`;
+          }
           writeFileSync(`${path}.receipt.json`, JSON.stringify(receipt, null, 2), { flag: 'wx' });
         }
         return { receipt, stop };

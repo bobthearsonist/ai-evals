@@ -63,6 +63,24 @@ export function cleanupAcpDirectory(path, { remove = removeTemporaryDirectory, w
   }
 }
 
+export async function withAcpCleanup(action, cleanup) {
+  let result;
+  let failure;
+  try { result = await action(); }
+  catch (error) { failure = error instanceof Error ? error : new Error(String(error)); }
+  let warning;
+  try { warning = cleanup(); }
+  catch (error) { warning = `ACP temporary resource cleanup failed: ${error.code ?? error.message ?? error}`; }
+  if (failure) {
+    if (warning) failure.cleanupWarnings = [...(failure.cleanupWarnings ?? []), warning];
+    throw failure;
+  }
+  return warning ? Object.freeze({
+    ...result,
+    cleanupWarnings: Object.freeze([...(result?.cleanupWarnings ?? []), warning]),
+  }) : result;
+}
+
 export function resolveAcpCredentials(client, {
   env = process.env,
   home = homedir(),
@@ -151,7 +169,8 @@ export function prepareAcpEnvironment(client, { env = process.env, credentials =
       cleanup() { removeTemporaryDirectory(home); },
     };
   } catch (error) {
-    cleanupAcpDirectory(home);
+    const warning = cleanupAcpDirectory(home);
+    if (warning) error.cleanupWarnings = [...(error.cleanupWarnings ?? []), warning];
     throw error;
   }
 }

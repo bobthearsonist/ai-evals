@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, rm } from 'node:fs/promises';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import {
   buildJudgePrompt, judgeAnswer, judgeArchivedRun, planJudgeRequests, storeAssessment,
 } from '../local/judge.mjs';
-import { buildAcpLaunch } from '../local/acp.mjs';
+import { isBuiltAcpLaunch } from '../local/acp-profiles.mjs';
+import { createAcpWorkspace } from '../local/acp-workspace.mjs';
 import { scoreJudgedAnswers } from '../local/judge-score.mjs';
 
 const fixtureDir = fileURLToPath(new URL('./fixtures/judge/', import.meta.url));
@@ -68,8 +70,8 @@ test('judge orchestration builds the real Claude profile without forbidden metad
   const execution = await executeFor('pass.json');
   const result = await judgeAnswer(args({
     client: 'claude',
-    execute: async (options) => {
-      const launch = buildAcpLaunch(options);
+    execute: async (launch) => {
+      assert.equal(isBuiltAcpLaunch(launch), true);
       assert.equal(launch.profile, 'ai-evals-judge');
       assert.deepEqual(launch.sessionMeta.claudeCode.options.tools, []);
       assert.deepEqual(launch.sessionMeta.claudeCode.options.skills, []);
@@ -97,8 +99,8 @@ test('Copilot judge orchestration carries the pinned executable through batch ex
   const result = await judgeArchivedRun({
     answers: [sampleAnswer], rubric, client: 'copilot', model: 'test-model',
     approveSessions: 1, exe,
-    execute: async (options) => {
-      const launch = buildAcpLaunch(options);
+    execute: async (launch) => {
+      assert.equal(isBuiltAcpLaunch(launch), true);
       assert.equal(launch.command, exe);
       assert.equal(launch.mode, 'judge');
       assert.equal(launch.judgeIsolation.tools, false);
@@ -107,6 +109,48 @@ test('Copilot judge orchestration carries the pinned executable through batch ex
     },
   });
   assert.equal(result.assessments[0].status, 'judged');
+});
+
+for (const client of ['claude', 'copilot']) test(`${client} judge owns a sterile workspace and records its disposal warning`, async () => {
+  const execution = await executeFor('pass.json', { cleanupWarnings: ['home cleanup warning'] });
+  let cwd;
+  const result = await judgeAnswer(args({
+    client,
+    cwd: fixtureDir,
+    workspaceFactory: () => createAcpWorkspace({ cleanup: (path) => {
+      rmSync(path, { recursive: true, force: true });
+      return 'workspace cleanup warning';
+    } }),
+    execute: async (launch) => {
+      cwd = launch.cwd;
+      assert.notEqual(cwd, fixtureDir);
+      assert.deepEqual(readdirSync(cwd), ['.git']);
+      assert.equal(launch.workspacePolicy, 'sterile-git');
+      return execution;
+    },
+  }));
+  assert.equal(result.status, 'judged', result.reason);
+  assert.equal(existsSync(cwd), false);
+  assert.deepEqual(result.assessment.cleanupWarnings, ['home cleanup warning', 'workspace cleanup warning']);
+  assert.equal(result.assessment.settings.isolation.enforced, false);
+});
+
+test('judge disposes its workspace on execution failure and archives cleanup diagnostics', async () => {
+  let cwd;
+  const result = await judgeAnswer(args({
+    workspaceFactory: () => createAcpWorkspace({ cleanup: (path) => {
+      rmSync(path, { recursive: true, force: true });
+      return 'workspace cleanup warning';
+    } }),
+    execute: async (launch) => {
+      cwd = launch.cwd;
+      throw Object.assign(new Error('failed judge'), { cleanupWarnings: ['home cleanup warning'] });
+    },
+  }));
+  assert.equal(result.status, 'invalid');
+  assert.equal(result.reason, 'failed judge');
+  assert.equal(existsSync(cwd), false);
+  assert.deepEqual(result.assessment.cleanupWarnings, ['home cleanup warning', 'workspace cleanup warning']);
 });
 
 test('accepts a valid fail with exact evidence', async () => {
