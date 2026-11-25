@@ -522,8 +522,11 @@ It also sets `permissions.blockReadsOutsideWorkingDirectories`, so `Read`,
 installed skills or plugins; the pinned client also withholds memory files
 outside the workspace under that setting, so the two controls overlap. Both
 are enforced by the Claude client, not by an OS sandbox.
-Each arm gets a temporary Git workspace with fixtures and any configured skill
-dependencies; only the with-skill arm contains the selected skill. Both use temporary HOME/config directories,
+Each session gets its own temporary Git workspace with fixtures and any
+configured repository context, staged in both arms. A skill suite also stages
+any instruction file and skill dependencies in both arms and the selected skill
+only in the with-skill arm; an instructions suite stages no skill, and its arms
+differ only in the staged instruction file. Both use temporary HOME/config directories,
 drop ambient provider/configuration environment variables and pass existing
 credentials only in the child environment. No credential file is copied.
 Claude refuses active machine-managed settings rather than bypassing policy.
