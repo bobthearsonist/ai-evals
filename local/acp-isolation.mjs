@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { removeTemporaryDirectory } from './cleanup.mjs';
 
@@ -57,6 +57,7 @@ export function resolveAcpCredentials(client, {
   exec = execFileSync,
   now = Date.now(),
   platform = process.platform,
+  account = userInfo().username,
 } = {}) {
   if (client === 'copilot') {
     const configured = env.COPILOT_GITHUB_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN;
@@ -81,12 +82,17 @@ export function resolveAcpCredentials(client, {
     // Keychain instead of a file. A custom CLAUDE_CONFIG_DIR uses a differently
     // named entry, so only the default location is consulted.
     if (platform === 'darwin' && !env.CLAUDE_CONFIG_DIR) {
-      try {
-        credentials = JSON.parse(exec('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], {
-          encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-        }));
-      } catch {
-        credentials = undefined;
+      // Several accounts can hold an entry with this name, and a lookup by name
+      // alone returns an arbitrary one, so ask for this user's entry first.
+      for (const owner of [['-a', account], []]) {
+        try {
+          credentials = JSON.parse(exec('security', ['find-generic-password', '-s', 'Claude Code-credentials', ...owner, '-w'], {
+            encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+          }));
+          break;
+        } catch {
+          credentials = undefined;
+        }
       }
     }
     if (!credentials) {

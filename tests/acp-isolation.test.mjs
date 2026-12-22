@@ -106,16 +106,23 @@ test('credential resolution is explicit, never logs or starts a login, and rejec
   const missingFile = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   const keychain = (json) => (command, args, options) => {
     assert.equal(command, 'security');
-    assert.deepEqual(args, ['find-generic-password', '-s', 'Claude Code-credentials', '-w']);
+    assert.deepEqual(args, ['find-generic-password', '-s', 'Claude Code-credentials', '-a', 'me', '-w']);
     assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe']);
     return `${json}\n`;
   };
   assert.deepEqual(resolveAcpCredentials('claude', {
-    env: {}, now: 10, platform: 'darwin', read: missingFile,
+    env: {}, now: 10, platform: 'darwin', account: 'me', read: missingFile,
+    exec: (command, args) => {
+      if (args.includes('-a')) throw new Error('item not found');
+      return JSON.stringify({ claudeAiOauth: { accessToken: 'other-account', expiresAt: 11 } });
+    },
+  }), { CLAUDE_CODE_OAUTH_TOKEN: 'other-account' }, 'an entry under another account is used when the user has none');
+  assert.deepEqual(resolveAcpCredentials('claude', {
+    env: {}, now: 10, platform: 'darwin', account: 'me', read: missingFile,
     exec: keychain(JSON.stringify({ claudeAiOauth: { accessToken: 'keychain', expiresAt: 11 } })),
   }), { CLAUDE_CODE_OAUTH_TOKEN: 'keychain' }, 'macOS falls back to the Keychain sign-in');
   assert.throws(() => resolveAcpCredentials('claude', {
-    env: {}, now: 10, platform: 'darwin', read: missingFile,
+    env: {}, now: 10, platform: 'darwin', account: 'me', read: missingFile,
     exec: keychain(JSON.stringify({ claudeAiOauth: { accessToken: 'stale', expiresAt: 10 } })),
   }), /missing or expired/, 'Keychain credentials get the same expiry check');
   assert.throws(() => resolveAcpCredentials('claude', {
