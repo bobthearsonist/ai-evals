@@ -91,6 +91,56 @@ test('normalizes wrapped evidence before exact-match verification', async () => 
   }
 });
 
+const judgeQuote = (text, quote) => judgeAnswer(args({
+  answer: { ...sampleAnswer, text },
+  execute: stubExecute({
+    finalText: JSON.stringify({ criteria: [{ id: 'rubric', verdict: 'pass', rationale: 'Matches.', evidence: [quote] }] }),
+    toolCalls: [], raw: 'fixture ACP events', complete: true, model: 'test-model', errors: [],
+  }),
+}));
+
+test('accepts evidence quotes that differ only by bold markers', async () => {
+  for (const [text, quote] of [
+    ['**`generate()` gets short.** It finds the generator', '`generate()` gets short. It finds the generator'],
+    ['- **Adopt patterns separately.** Repository goes first.', 'patterns separately. Repository goes first.'],
+    ['Pick the **single pattern** that helps.', 'Pick the single pattern that helps.'],
+  ]) {
+    const result = await judgeQuote(text, quote);
+    assert.equal(result.status, 'judged', `${quote}: ${result.reason}`);
+    assert.deepEqual(result.judgement.evidence, [quote]);
+  }
+});
+
+test('keeps literal double asterisks significant in evidence quotes', async () => {
+  const text = 'Compute `2**10`, match `**/*.ts` and forward `**kwargs`.';
+  for (const quote of ['`2**10`', 'match `**/*.ts` and', 'forward `**kwargs`']) {
+    const result = await judgeQuote(text, quote);
+    assert.equal(result.status, 'judged', `${quote}: ${result.reason}`);
+  }
+  for (const quote of ['210', 'match `/*.ts`', 'forward `kwargs`']) {
+    assert.equal((await judgeQuote(text, quote)).status, 'invalid', quote);
+  }
+});
+
+test('never pairs bold markers across or inside code spans', async () => {
+  for (const [text, quote] of [
+    ['Pass `**kwargs` and `**/*.ts` through.', '`kwargs` and `/*.ts`'],
+    ['Forward **kwargs, but not `**/*.js`.', 'Forward kwargs, but not'],
+  ]) {
+    assert.equal((await judgeQuote(text, quote)).status, 'invalid', quote);
+    assert.equal((await judgeQuote(text, text)).status, 'judged', text);
+  }
+});
+
+test('rejects fabricated or elided quotes of an answer with bold markers', async () => {
+  const text = '**One class per type.** Each handles one report. **`generate()` gets short.** It delegates.';
+  for (const quote of ['Each type registers itself.', 'One class per type. It delegates.']) {
+    const result = await judgeQuote(text, quote);
+    assert.equal(result.status, 'invalid', quote);
+    assert.equal(result.reason, 'evidence quote does not occur exactly in the candidate answer');
+  }
+});
+
 test('accepts a valid fail with exact evidence', async () => {
   const execution = await executeFor('fail.json');
   const answer = { ...sampleAnswer, text: 'fix: repair the broken cache' };

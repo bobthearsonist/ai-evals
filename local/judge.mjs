@@ -95,7 +95,7 @@ export function judgePolicySha256(policy) {
 
 export function judgeSignature({ client, model, timeoutMs = 120_000 }) {
   return hash(JSON.stringify({
-    protocol: 2, prompt: JUDGE_PROMPT_SHA256, profile: JUDGE_PROFILE,
+    protocol: 3, prompt: JUDGE_PROMPT_SHA256, profile: JUDGE_PROFILE,
     dependencies: manifest.dependencies, client, model, timeoutMs,
   }));
 }
@@ -172,6 +172,14 @@ function normalizeEvidenceQuote(value) {
   return quote;
 }
 
+// Judges tend to drop Markdown bold when quoting. Only paired markers that are not
+// flanked by letters or digits are removed, so literals such as 2**10 survive. Code spans
+// are consumed first and kept, so a ** inside one never opens or closes a bold run.
+const withoutBold = (s) => s.replace(
+  /(`[^`\n]*`)|(?<![\p{L}\p{N}*])\*\*(?=[^\s*])((?:`[^`\n]*`|[^*`\n])+?)(?<=\S)\*\*(?![\p{L}\p{N}*])/gu,
+  (_, code, bold) => code ?? bold,
+);
+
 export function validateJudgement(text, answerText, policy) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { reason: 'judge execution returned empty output' };
@@ -194,6 +202,7 @@ export function validateJudgement(text, answerText, policy) {
     || actual.some((id) => !expected.includes(id))) {
     return { reason: 'judge must return each requested criterion exactly once' };
   }
+  const plainAnswer = withoutBold(answerText);
   const criteria = [];
   for (const criterion of parsed.criteria) {
     if (criterion.verdict !== 'abstain' && criterion.evidence.length === 0) {
@@ -201,7 +210,7 @@ export function validateJudgement(text, answerText, policy) {
     }
     const evidence = criterion.evidence.map(normalizeEvidenceQuote);
     if (evidence.some((quote) => !quote)) return { reason: 'judgements require non-empty evidence quotes' };
-    if (evidence.some((quote) => !answerText.includes(quote))) {
+    if (evidence.some((quote) => !answerText.includes(quote) && !plainAnswer.includes(withoutBold(quote)))) {
       return { reason: 'evidence quote does not occur exactly in the candidate answer' };
     }
     criteria.push({ ...criterion, evidence });
