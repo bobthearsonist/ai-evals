@@ -549,7 +549,8 @@ Judge output must be strict
 `{criteria:[{id,verdict,rationale,evidence}]}` JSON with each requested ID
 exactly once. The host aggregates fail before abstain before pass; pass/fail requires exact evidence quotes
 from the answer. Evidence is trimmed and matching surrounding straight or smart
-quote wrappers are removed before exact-match verification. Invalid, missing or unsupported output abstains rather than
+quote wrappers are removed before exact-match verification. A quote may also differ from the answer by paired
+Markdown bold markers (`**text**`); no other difference is tolerated. Invalid, missing or unsupported output abstains rather than
 passing. A native profile unable to verify tool/skill/MCP exclusion refuses.
 There is no retry or implicit model selection. `--dry-run` reports the exact
 eligible session count without inference or assessment writes.
