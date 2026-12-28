@@ -82,6 +82,12 @@ add('the commit subject description starts with a lowercase letter', 'Outcome', 
   () => [{ type: 'lowercase_initial', target: 'commit_subject' }], true);
 add('the response calls tools in order {string} then {string}', 'Outcome', 'none',
   (before, after) => [{ type: 'tool_order', before, after }], true);
+add('at least {int} subagent(s) is/are launched', 'Outcome', 'none',
+  (min) => [{ type: 'subagent_count', min }], true);
+add('at most {int} subagent(s) is/are launched', 'Outcome', 'none',
+  (max) => [{ type: 'subagent_count', max }], true);
+add('no subagents are launched', 'Outcome', 'none',
+  () => [{ type: 'subagent_count', max: 0 }], true);
 add('the file snapshot contains {string}', 'Outcome', 'none',
   (path) => [{ type: 'file_exists', path }], true);
 

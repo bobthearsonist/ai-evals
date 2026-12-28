@@ -95,7 +95,7 @@ if (command !== 'preflight') {
     const selectedIds = command === 'smoke' ? (caseIds.length ? caseIds : [cases[0].id]) : caseIds;
     const selected = new Set(selectedIds);
     const problems = cases.filter((c) => selected.size ? selected.has(c.id) : true)
-      .flatMap((c) => runners.flatMap((r) => validateCapabilities(c, r.capabilities).map((problem) => `${r.id}/${s}/${c.id}: ${problem}`)));
+      .flatMap((c) => runners.flatMap((r) => validateCapabilities(c, { ...r.capabilities, subagentEvidence: r.supportsSubagents(suiteSettings(config, s).subagents) }).map((problem) => `${r.id}/${s}/${c.id}: ${problem}`)));
     if (problems.length) throw new Error(`unsupported execution evidence:\n- ${problems.join('\n- ')}`);
     counts.set(s, command === 'smoke' ? selectedIds.length : caseIds.length ? 1 : cases.length);
   }

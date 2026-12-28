@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { client as createClient, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import { buildAcpLaunch, isBuiltAcpLaunch, validateAcpProfile } from './acp-profiles.mjs';
+import { subagentLaunches } from './assertions.mjs';
 import { prepareAcpEnvironment, readCopilotInstructionEvidence, resolveAcpCredentials } from './acp-isolation.mjs';
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -230,6 +231,19 @@ async function executeConfiguredAcp(options, environment) {
     return toResult({ text: '', toolCalls, raw, complete: false, usage, model, stopReason, errors: [launchError] });
   }
 
+  // Ends the session once the subagent decision is observable: a settle period
+  // after the first launch, so launches made together are all counted, or the
+  // end of the window when there is none.
+  let observed;
+  let observeTimer;
+  const observedPromise = new Promise((resolve) => { observed = resolve; });
+  const observeAfter = (ms, reason) => {
+    clearTimeout(observeTimer);
+    observeTimer = setTimeout(() => observed({ observed: reason }), ms);
+    observeTimer.unref?.();
+  };
+  let launchSeen = false;
+
   const app = createClient({ name: 'ai-evals', version: '0.1.1' });
   app.onRequest(methods.client.session.requestPermission, requestPermissionHandler(raw));
   app.onNotification(methods.client.session.update, ({ method, params }) => {
@@ -245,6 +259,10 @@ async function executeConfiguredAcp(options, environment) {
       usage.context = { used: update.used, size: update.size };
       usage.cost = update.cost ?? null;
       usage.known = true;
+    }
+    if (options.observe && !launchSeen && subagentLaunches([...toolCalls.values()]).length) {
+      launchSeen = true;
+      observeAfter(options.observe.settleMs, 'subagents-launched');
     }
   });
 
@@ -320,6 +338,7 @@ async function executeConfiguredAcp(options, environment) {
       prompt: [{ type: 'text', text: options.prompt }],
     };
     record(raw, { direction: 'out', method: methods.agent.session.prompt, params: promptParams });
+    if (options.observe) observeAfter(options.observe.windowMs, 'window-ended');
     const response = await cx.request(methods.agent.session.prompt, promptParams);
     record(raw, { direction: 'in', method: methods.agent.session.prompt, result: response });
     stopReason = response.stopReason;
@@ -348,8 +367,18 @@ async function executeConfiguredAcp(options, environment) {
     const outcome = await Promise.race([
       operation.then((response) => ({ response })),
       timeoutPromise,
+      ...(options.observe ? [observedPromise] : []),
     ]);
-    if (outcome.timeout) {
+    if (outcome.observed) {
+      connectionFinished = true;
+      complete = true;
+      const params = { sessionId };
+      record(raw, { direction: 'out', method: methods.agent.session.cancel, params });
+      try { await context.notify(methods.agent.session.cancel, params); } catch { /* terminated below */ }
+      await Promise.race([operation.catch(() => undefined), delay(250)]);
+      // The cancelled prompt's own reply also sets stopReason, so record this last.
+      stopReason = outcome.observed;
+    } else if (outcome.timeout) {
       errors.push(new Error(`ACP prompt exceeded timeout of ${options.timeoutMs}ms; increase the timeout if this duration is expected or verify the ACP client is responsive`));
       record(raw, { direction: 'error', phase: 'timeout', timeoutMs: options.timeoutMs });
       await Promise.race([operation.catch(() => undefined), delay(250)]);
@@ -365,6 +394,7 @@ async function executeConfiguredAcp(options, environment) {
     record(raw, { direction: 'error', phase: 'protocol', message: protocolError.message, ...errorCode(error) });
   } finally {
     clearTimeout(timer);
+    clearTimeout(observeTimer);
     stoppedByTransport = await terminateChild(child, closePromise);
     if (!stoppedByTransport && child.exitCode !== null && child.exitCode !== 0) {
       errors.push(new Error(`ACP process exited with code ${child.exitCode}`));

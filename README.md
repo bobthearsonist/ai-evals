@@ -90,6 +90,38 @@ or `CLAUDE.md` for Claude in both arms. The archived bytes and SHA-256 are retai
 in the run; ambient home instructions remain isolated. Use only content intended
 to be sent to the client. Config paths are relative to the config file, and flag
 paths to the working directory.
+### Suites that measure delegation
+
+Candidate sessions cannot launch subagents by default. A suite opts in with
+`subagents`, which adds the `Agent` tool to the read-only set (subagents get the
+same read-only tools):
+
+```json
+"suites": {
+  "delegation": {
+    "subject": "instructions",
+    "instructions": "../AGENTS.md",
+    "subagents": { "windowSeconds": 200, "settleSeconds": 20 }
+  }
+}
+```
+
+These suites measure the decision, not the delegated work. A session ends
+`settleSeconds` after its first launch, so launches made together are all
+counted, or after `windowSeconds` with none. Ending this way is a complete
+result; hitting the ordinary timeout is still an invalid run. The final answer
+is usually missing, so check launches rather than response text:
+
+```gherkin
+Then at least 2 subagents are launched
+Then at most 4 subagents are launched
+Then no subagents are launched
+```
+
+Only the main session's launches count, not a subagent's own. Samples state the
+count: `{"caseId":"three-repos","pass":[{"text":"","subagents":3}],"fail":[{"text":"","subagents":0}]}`.
+The native Claude client is the only one supported.
+
 ### Instructions suites
 
 To evaluate an instruction file itself (an `AGENTS.md` or `CLAUDE.md`) rather
@@ -214,7 +246,7 @@ JSON configuration, sample sidecars, rubrics, protocol records and immutable
 compiled policy snapshots remain supported; these are not authored cases.
 
 The normalized schema-v2 contract supports `regex`, `not_regex`,
-`file_exists`, `tool_order`, `contains`, `not_contains`, `starts_with`, `max_length`
+`file_exists`, `tool_order`, `subagent_count`, `contains`, `not_contains`, `starts_with`, `max_length`
 (inclusive), `length_less_than` (exclusive), `conventional_header`, and
 `lowercase_initial`. Text operations are case-sensitive and untrimmed;
 lengths count Unicode code points. Targets are `last_message` (default),

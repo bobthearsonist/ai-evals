@@ -207,7 +207,7 @@ if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a posit
 for (const id of selectedCaseIds) if (!cases.some((c) => c.id === id)) throw new Error(`unknown case: ${id}`);
 const selectedSet = new Set(selectedCaseIds);
 const capabilityProblems = cases.filter((c) => selectedSet.size ? selectedSet.has(c.id) : true)
-  .flatMap((c) => validateCapabilities(c, runner.capabilities).map((problem) => `${c.id}: ${problem}`));
+  .flatMap((c) => validateCapabilities(c, { ...runner.capabilities, subagentEvidence: runner.supportsSubagents(settings.subagents) }).map((problem) => `${c.id}: ${problem}`));
 if (capabilityProblems.length) throw new Error(`unsupported execution evidence:\n- ${capabilityProblems.join('\n- ')}`);
 if (!Number.isInteger(Number(values.concurrency)) || Number(values.concurrency) < 1 || Number(values.concurrency) > 8) throw new Error('--concurrency must be an integer from 1 to 8');
 if (values['dry-run']) {
@@ -236,7 +236,7 @@ const { skillHash, instructionHash, baselineInstructionHash, canaryToken } = pre
 const skillDependencies = prepared.dependencies.map(({ name, sha256 }) => ({ name, sha256 }));
 const singleResults = [];
 for (const id of smoke && selectedCaseIds.length > 1 ? selectedCaseIds : [caseId]) {
-  singleResults.push(await runner.run(cases, { ...prepared, ...runnerOptions, outputDir: join(outDir, 'eval-output'), runs, ablation, caseId: id, concurrency: Number(values.concurrency) }));
+  singleResults.push(await runner.run(cases, { ...prepared, ...runnerOptions, outputDir: join(outDir, 'eval-output'), runs, ablation, caseId: id, concurrency: Number(values.concurrency), subagents: settings.subagents }));
   if (!['passed', 'below_threshold'].includes(singleResults.at(-1).status)) break;
 }
 const result = singleResults.length === 1 ? singleResults[0] : {

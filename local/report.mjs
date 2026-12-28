@@ -18,6 +18,7 @@ function checkCondition(definition) {
     case 'conventional_header': return `commit subject to use type ${definition.types.join(', ')}`;
     case 'lowercase_initial': return 'commit description to start with a lowercase letter';
     case 'tool_order': return `tools ${definition.before} then ${definition.after}`;
+    case 'subagent_count': return `subagents launched ${[definition.min !== undefined && `>= ${definition.min}`, definition.max !== undefined && `<= ${definition.max}`].filter(Boolean).join(' and ')}`;
     case 'file_exists': return `file ${definition.path} to exist`;
     default: return JSON.stringify(definition);
   }
