@@ -24,8 +24,9 @@ export function gradeTranscript(c, transcript, { arm, canaryToken, dependencySki
     const reads = transcript.toolCalls.filter((call) =>
       ['Read', 'Glob', 'Grep', 'view', 'glob', 'grep', 'rg'].includes(call.name)
       || ['read', 'search'].includes(call.kind));
-    const denied = (call) => /permission.*denied|denied because|not allowed|permission.*refused/i.test(JSON.stringify(call.rawOutput ?? call.content ?? ''));
-    if (reads.some(denied) && !reads.some((call) => call.status === 'completed' && !denied(call))) {
+    // A completed read is not a refusal, even when the file itself contains such wording.
+    const denied = (call) => call.status !== 'completed' && /permission.*denied|denied because|not allowed|permission.*refused/i.test(JSON.stringify(call.rawOutput ?? call.content ?? ''));
+    if (reads.some(denied) && !reads.some((call) => call.status === 'completed')) {
       return { score: null, checks: [], invalid: true, errors: [{ name: 'fixture-inputs', diagnostic: 'fixture file reads were refused without any successful read' }] };
     }
   }

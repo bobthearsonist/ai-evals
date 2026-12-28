@@ -275,3 +275,10 @@ test('non-ACP histories are neither accepted nor compared', () => {
   assert.throws(() => historyRoot('results', { ...identity, transport: 'native' }), /only ACP history/);
   assert.deepEqual(diffRuns({ ...identity, cases: [] }, { ...identity, transport: 'acp', cases: [{ id: 'new' }] }), []);
 });
+
+test('a completed read whose content mentions a refusal is not a refused fixture', () => {
+  const c = { schemaVersion: 2, id: 'x', prompt: 'p', shouldTrigger: false, fixtures: true, checks: [{ type: 'contains', name: 'ok', value: 'ok' }] };
+  const read = (status) => ({ finalText: 'ok', transport: 'acp', raw: '', toolCalls: [{ id: '1', name: 'Read', status, rawOutput: 'random access is not allowed' }] });
+  assert.equal(gradeTranscript(c, read('completed')).invalid, false);
+  assert.equal(gradeTranscript(c, read('failed')).invalid, true);
+});
