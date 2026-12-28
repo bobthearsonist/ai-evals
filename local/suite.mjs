@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { generateMessages } from '@cucumber/gherkin';
 import { IdGenerator, SourceMediaType } from '@cucumber/messages';
 import { validateCase } from './contract.mjs';
+import { isSample } from './schema.mjs';
 import { compileStep, nameCheck, nameCriterion } from './expressions.mjs';
 
 const at = (uri, location = {}) => `${uri}:${location.line ?? 1}:${location.column ?? 1}`;
@@ -205,8 +206,8 @@ export function loadSuite(suiteDir) {
     if (!sample || typeof sample !== 'object' || Array.isArray(sample)
       || Object.keys(sample).some((key) => !['caseId', 'pass', 'fail'].includes(key))
       || !validId(sample.caseId)
-      || !['pass', 'fail'].every((key) => Array.isArray(sample[key]) && sample[key].length && sample[key].every((text) => typeof text === 'string' && text.length))) {
-      fail(uri, undefined, 'samples must be { caseId, pass: non-empty string[], fail: non-empty string[] }');
+      || !['pass', 'fail'].every((key) => Array.isArray(sample[key]) && sample[key].length && sample[key].every((entry) => entry !== '' && isSample(entry)))) {
+      fail(uri, undefined, 'samples must be { caseId, pass: non-empty string[], fail: non-empty string[] }; an entry may also be { text, subagents }');
     }
     const c = cases.find((candidate) => candidate.id === sample.caseId);
     if (!c) fail(uri, undefined, `orphan samples for ${sample.caseId}`);

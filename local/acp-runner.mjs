@@ -122,8 +122,10 @@ export function createAcpRunner({
     ...options,
     ...(acpProfile ? { ...acpProfile, client: 'custom', profile: 'custom' } : {}),
   });
+  const supportsSubagents = (subagents) => Boolean(subagents) && client === 'claude' && !acpProfile;
   return registerRunner({
     id: client,
+    supportsSubagents,
     transport: 'acp',
     capabilities: { hermetic: false, skillTrace: false, toolEvidence: true, traceEvidence: true, fileSnapshot: false, usageObservable: false, hardLimits: false, implemented: true },
     plannedSessions,
@@ -155,8 +157,12 @@ export function createAcpRunner({
       const {
         skillName, skillSnapshot, fixtureSnapshot, instructionSnapshot, baselineInstructionSnapshot = null,
         ablationSubject = 'skill', canaryToken, outputDir, model,
-        runs, ablation, caseId, timeoutSeconds = 120, dependencies = [], concurrency = 1,
+        runs, ablation, caseId, dependencies = [], concurrency = 1, subagents,
       } = options;
+      // The deadline stays a fault detector, so it has to outlast the observation window.
+      const timeoutSeconds = Math.max(options.timeoutSeconds ?? 120, subagents ? subagents.windowSeconds + subagents.settleSeconds + 60 : 0);
+      const capabilities = { ...this.capabilities, subagentEvidence: supportsSubagents(subagents) };
+      if (subagents && !capabilities.subagentEvidence) throw new Error('subagents are supported only for the native Claude client');
       if (!['skill', 'instructions'].includes(ablationSubject)) throw new Error('invalid ablation subject');
       if (ablationSubject === 'instructions' && (!instructionSnapshot || skillSnapshot || dependencies.length)) {
         throw new Error('an instructions ablation requires a candidate instruction file and no skills');
@@ -176,7 +182,7 @@ export function createAcpRunner({
         if (problems.length) throw new Error(`invalid ACP case ${c?.id}: ${problems.join('; ')}`);
       }
       const problems = selected.flatMap((c) => [
-        ...validateCapabilities(c, this.capabilities),
+        ...validateCapabilities(c, capabilities),
         ...(c.checks.some((check) => check.type === 'file_exists') ? ['file_exists requires fileSnapshot capability'] : []),
       ].map((problem) => `${c.id}: ${problem}`));
       if (problems.length) throw new Error(`unsupported ACP execution evidence: ${problems.join('; ')}`);
@@ -222,6 +228,7 @@ export function createAcpRunner({
             projectInstructions: Boolean(instructions),
             ...(armSkill(arm) ? { skillName } : {}),
             ...(dependencySkills.length ? { skillDependencies: dependencySkills } : {}),
+            ...(subagents ? { subagents: true, observe: { windowMs: subagents.windowSeconds * 1000, settleMs: subagents.settleSeconds * 1000 } } : {}),
             prompt: c.fixtures ? c.prompt.replaceAll('{{fixtures}}', fixtures) : c.prompt,
             ...(exe ? { command: exe } : {}),
           });

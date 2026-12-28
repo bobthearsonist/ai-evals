@@ -114,6 +114,7 @@ export function validateAcpProfile({
   skillName,
   skillDependencies = [],
   projectInstructions = false,
+  subagents = false,
 } = {}) {
   const selectedProfile = profile ?? (client === 'custom' ? 'custom' : client);
   const errors = [];
@@ -123,6 +124,8 @@ export function validateAcpProfile({
   if (model !== undefined && (typeof model !== 'string' || !model.trim())) errors.push('model must be a non-empty string');
   if (mcpServers !== undefined && !Array.isArray(mcpServers)) errors.push('mcpServers must be an array');
   if (typeof projectInstructions !== 'boolean') errors.push('projectInstructions must be a boolean');
+  if (typeof subagents !== 'boolean') errors.push('subagents must be a boolean');
+  else if (subagents && (mode !== 'candidate' || selectedProfile !== 'claude')) errors.push('subagents are supported only for the native Claude candidate profile');
   if (!Array.isArray(requiredCapabilities) || requiredCapabilities.some((capability) => typeof capability !== 'string')) {
     errors.push('requiredCapabilities must be an array of capability names');
   }
@@ -194,10 +197,11 @@ export function validateAcpProfile({
         launchCommand ??= process.execPath;
         launchArgs = [fileURLToPath(new URL('./claude-acp.mjs', import.meta.url))];
         if (command) throw new Error('Claude ACP uses the pinned adapter; command overrides are not supported');
+        const tools = ['Read', 'Glob', 'Grep', 'Skill', ...(subagents ? ['Agent'] : [])];
         launchMeta = { claudeCode: { options: {
           ...(model ? { model } : {}),
-          tools: ['Read', 'Glob', 'Grep', 'Skill'],
-          allowedTools: ['Read', 'Glob', 'Grep', 'Skill'],
+          tools,
+          allowedTools: [...tools],
           // This allowlist hides every other skill, so staged dependencies must be listed too.
           skills: [...(skillName ? [skillName] : []), ...skillDependencies],
           settingSources: ['project'],
@@ -255,10 +259,20 @@ export function buildAcpLaunch(options = {}) {
   const timeoutMs = options.timeoutMs ?? 120_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError('ACP timeoutMs must be positive');
 
+  const { observe } = options;
+  if (observe !== undefined) {
+    if (!options.subagents && validation.profile !== 'custom') throw new Error('observe requires subagents');
+    for (const key of ['windowMs', 'settleMs']) {
+      if (!Number.isFinite(observe?.[key]) || observe[key] <= 0) throw new TypeError(`observe.${key} must be positive`);
+    }
+    if (observe.windowMs >= timeoutMs) throw new Error('observe.windowMs must be shorter than timeoutMs');
+  }
+
   const launch = structuredClone({
     ...validation,
     prompt: options.prompt,
     timeoutMs,
+    ...(observe ? { observe: { ...observe } } : {}),
     ...(options.mcpServers ? { mcpServers: [...options.mcpServers] } : {}),
     ...(options.env ? { env: { ...options.env } } : {}),
   });

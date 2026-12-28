@@ -70,6 +70,25 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     return { stopReason: 'cancelled' };
   }
 
+  if (mode === 'subagents' || mode === 'no-subagents') {
+    const call = (toolCallId, toolName, extra = {}) => client.notify(methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: 'tool_call', toolCallId, name: toolName, title: toolName, rawInput: {}, status: 'pending',
+        _meta: { claudeCode: { toolName, ...extra } },
+      },
+    });
+    await call('read-1', 'Read');
+    if (mode === 'subagents') {
+      await call('agent-1', 'Agent');
+      await call('nested-1', 'Agent', { parentToolUseId: 'agent-1' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await call('agent-2', 'Agent');
+    }
+    await new Promise((resolve) => { cancelPrompt = resolve; });
+    return { stopReason: 'cancelled' };
+  }
+
   if (mode === 'permission') {
     await client.request(methods.client.session.requestPermission, {
       sessionId: params.sessionId,

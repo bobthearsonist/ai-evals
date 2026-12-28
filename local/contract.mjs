@@ -107,6 +107,9 @@ export function validateCapabilities(c, capabilities = {}) {
     if (check?.type === 'tool_order' && capabilities.toolEvidence !== true) {
       problems.push(`checks[${index}] (${check.name}): tool_order requires toolEvidence capability`);
     }
+    if (check?.type === 'subagent_count' && capabilities.subagentEvidence !== true) {
+      problems.push(`checks[${index}] (${check.name}): subagent_count requires a suite with "subagents" configured, on the claude client`);
+    }
     if (check?.target === 'trace' && capabilities.traceEvidence !== true) {
       problems.push(`checks[${index}] (${check.name}): trace target requires traceEvidence capability`);
     }
@@ -117,7 +120,10 @@ export function validateCapabilities(c, capabilities = {}) {
 // Applies a case's text checks to a hand-written answer; used to validate graders against known samples.
 export function gradeSample(c, text) {
   if (c.schemaVersion !== 2) throw new Error('only compiled schemaVersion 2 cases are supported');
-  const transcript = typeof text === 'string' ? { finalText: text } : text;
+  const transcript = typeof text === 'string' ? { finalText: text }
+    : Number.isInteger(text?.subagents)
+      ? { finalText: text.text, toolCalls: Array.from({ length: text.subagents }, () => ({ name: 'Agent' })) }
+      : text;
   const checks = c.checks.map((check) => evaluateCheck(check, transcript));
   const errors = checks.filter((check) => check.passed === null)
     .map((check) => ({ name: check.name, diagnostic: check.diagnostic ?? 'required evidence is missing' }));

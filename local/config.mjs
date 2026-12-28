@@ -92,6 +92,22 @@ export function resolveConfig({ configPath, flags = {}, cwd = process.cwd() } = 
   };
 }
 
+// Opt-in: lets candidate sessions launch subagents and ends each session once
+// the launch decision is observable, instead of paying for the delegated work.
+function validateSubagents(id, value) {
+  if (value === undefined) return undefined;
+  const label = `suites.${id}.subagents`;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  for (const key of Object.keys(value)) {
+    if (!['windowSeconds', 'settleSeconds'].includes(key)) throw new Error(`${label} does not support "${key}"`);
+  }
+  const { windowSeconds = 200, settleSeconds = 20 } = value;
+  for (const [key, seconds] of Object.entries({ windowSeconds, settleSeconds })) {
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 3600) throw new Error(`${label}.${key} must be a number of seconds from 0 to 3600`);
+  }
+  return { windowSeconds, settleSeconds };
+}
+
 const SUITE_SUBJECTS = ['skill', 'instructions'];
 
 // A suite ablates either a skill (default) or a project instruction file. In an
@@ -104,6 +120,7 @@ function validateSuites(value, abs) {
   for (const [id, s] of Object.entries(value)) {
     if (typeof s !== 'object' || s === null || Array.isArray(s)) throw new Error(`suites.${id} must be an object`);
     const subject = s.subject ?? 'skill';
+    const subagents = validateSubagents(id, s.subagents);
     if (!SUITE_SUBJECTS.includes(subject)) throw new Error(`suites.${id}.subject must be one of: ${SUITE_SUBJECTS.join(', ')}`);
     if (subject === 'instructions') {
       if (s.skill !== undefined) throw new Error(`suites.${id}: an instructions suite does not name a skill`);
@@ -112,7 +129,7 @@ function validateSuites(value, abs) {
         throw new Error(`suites.${id}.baselineInstructions must be a path or null`);
       }
       suites[id] = {
-        ...s, subject,
+        ...s, subject, ...(subagents ? { subagents } : {}),
         instructions: abs(s.instructions),
         baselineInstructions: s.baselineInstructions ? abs(s.baselineInstructions) : null,
       };
@@ -120,7 +137,7 @@ function validateSuites(value, abs) {
       if (s.instructions !== undefined || s.baselineInstructions !== undefined) {
         throw new Error(`suites.${id}: instructions paths require "subject": "instructions"`);
       }
-      suites[id] = { ...s, subject };
+      suites[id] = { ...s, subject, ...(subagents ? { subagents } : {}) };
     }
   }
   return suites;
@@ -129,13 +146,14 @@ function validateSuites(value, abs) {
 // A suite id may map to a differently named skill and cases folder; default is identity.
 export function suiteSettings(config, suite) {
   const s = config.suites[suite] ?? {};
+  const subagents = s.subagents ? { subagents: s.subagents } : {};
   if (s.subject === 'instructions') {
     return {
       subject: 'instructions', skill: null, casesFolder: s.cases ?? suite,
-      instructions: s.instructions, baselineInstructions: s.baselineInstructions,
+      instructions: s.instructions, baselineInstructions: s.baselineInstructions, ...subagents,
     };
   }
-  return { subject: 'skill', skill: s.skill ?? suite, casesFolder: s.cases ?? suite };
+  return { subject: 'skill', skill: s.skill ?? suite, casesFolder: s.cases ?? suite, ...subagents };
 }
 
 // Resolves the instruction files for one suite. Skill suites stage the shared

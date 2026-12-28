@@ -59,6 +59,15 @@ function isLowercaseInitial(text) {
   return initial !== undefined && /^\p{Ll}$/u.test(initial);
 }
 
+// Launches made by the main session. A subagent's own launches carry a parent
+// tool-use ID and do not count: nesting is not the main session splitting work.
+export function subagentLaunches(toolCalls) {
+  return toolCalls.filter((call) => {
+    const meta = call?._meta?.claudeCode;
+    return ['Agent', 'Task'].includes(call?.name ?? meta?.toolName) && !meta?.parentToolUseId;
+  });
+}
+
 export function evaluateCheck(check, transcript) {
   const problems = validateV2CheckSchema(check);
   if (problems.length) return invalid(check, `invalid check: ${problems.join('; ')}`);
@@ -73,6 +82,12 @@ export function evaluateCheck(check, transcript) {
     const before = index(check.before);
     const after = index(check.after);
     return { name, passed: before !== -1 && after !== -1 && before < after };
+  }
+
+  if (check.type === 'subagent_count') {
+    if (!Array.isArray(transcript?.toolCalls)) return invalid(check, 'tool-call evidence is missing');
+    const count = subagentLaunches(transcript.toolCalls).length;
+    return { name, passed: count >= (check.min ?? 0) && count <= (check.max ?? Infinity) };
   }
 
   if (check.type === 'file_exists') {

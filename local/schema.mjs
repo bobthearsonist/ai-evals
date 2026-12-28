@@ -12,6 +12,7 @@ const checkTypes = [
   'not_regex',
   'file_exists',
   'tool_order',
+  'subagent_count',
 ];
 
 const checkSchema = {
@@ -35,6 +36,8 @@ const checkSchema = {
     path: { type: 'string', minLength: 1 },
     before: { type: 'string', minLength: 1 },
     after: { type: 'string', minLength: 1 },
+    min: { type: 'integer', minimum: 0 },
+    max: { type: 'integer', minimum: 0 },
   },
   allOf: [
     {
@@ -61,8 +64,25 @@ const checkSchema = {
       if: { properties: { type: { const: 'tool_order' } }, required: ['type'] },
       then: { required: ['before', 'after'] },
     },
+    {
+      if: { properties: { type: { const: 'subagent_count' } }, required: ['type'] },
+      then: { anyOf: [{ required: ['min'] }, { required: ['max'] }] },
+    },
   ],
   additionalProperties: false,
+};
+
+// A plain string is an answer; the object form also states how many subagents ran.
+const sampleSchema = {
+  anyOf: [
+    { type: 'string' },
+    {
+      type: 'object',
+      required: ['text', 'subagents'],
+      properties: { text: { type: 'string' }, subagents: { type: 'integer', minimum: 0 } },
+      additionalProperties: false,
+    },
+  ],
 };
 
 const caseSchema = {
@@ -93,8 +113,8 @@ const caseSchema = {
       type: 'object',
       required: ['pass', 'fail'],
       properties: {
-        pass: { type: 'array', items: { type: 'string' } },
-        fail: { type: 'array', items: { type: 'string' } },
+        pass: { type: 'array', items: sampleSchema },
+        fail: { type: 'array', items: sampleSchema },
       },
       additionalProperties: false,
     },
@@ -112,6 +132,12 @@ function formatErrors(errors = []) {
     const path = error.instancePath || '/';
     return `${path} ${error.message}`;
   });
+}
+
+const validateSampleSchema = ajv.compile(sampleSchema);
+
+export function isSample(value) {
+  return validateSampleSchema(value);
 }
 
 export function validateV2CheckSchema(check) {
