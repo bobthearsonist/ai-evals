@@ -418,7 +418,8 @@ number, or no run is valid. Token counts are those the client reports on the
 prompt response, which may omit helper models that the cost includes; some
 clients report none. Time covers the graded session only, not workspace setup or
 grading, and depends on machine load and `--concurrency`. Cost includes a
-rejected first attempt.
+rejected first attempt. Skill loaded counts the valid runs that called the
+skill, which tells a skill that never loaded apart from one with no effect.
 
 Offline regrading uses the shared transcript grader and makes no model calls.
 It defaults to the archived policy, so later case edits cannot silently change

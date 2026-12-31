@@ -36,7 +36,7 @@ function newInputTokens(usage) {
     ? usage.inputTokens + usage.cachedWriteTokens : null;
 }
 
-function armSummaries(results) {
+function armSummaries(results, { hasSkill }) {
   const groups = new Map();
   for (const result of results) {
     const key = JSON.stringify([result.caseId, result.arm]);
@@ -54,6 +54,7 @@ function armSummaries(results) {
       arm: runs[0].arm,
       runs: runs.length,
       validRuns: valid.length,
+      skillLoadedRuns: hasSkill && valid.length ? valid.filter((run) => run.skillLoaded).length : null,
       score: mean((run) => run.score),
       newInputTokens: mean((run) => newInputTokens(run.usage)),
       cachedReadTokens: mean((run) => run.usage?.cachedReadTokens),
@@ -124,7 +125,7 @@ export function reportRun(runDir, { includeAnswer = false, parse = parseAcpTrace
     }
   }
   if (!results.length) throw new Error(`no archived traces: ${runDir}`);
-  return { runDir, suite: metadata.suite ?? null, client: metadata.client ?? null, cases: results, arms: armSummaries(results) };
+  return { runDir, suite: metadata.suite ?? null, client: metadata.client ?? null, cases: results, arms: armSummaries(results, { hasSkill: metadata.ablationSubject !== 'instructions' }) };
 }
 
 const known = (value, format) => value == null ? '-' : format(value);
@@ -135,12 +136,13 @@ export function renderReport(report) {
   const lines = [
     `Report: ${report.suite ?? 'unknown suite'} (${report.client ?? 'unknown client'})`,
     '',
-    '| Case | Arm | Runs | Score | New input | Cached | Output | Tool calls | Time | Cost |',
-    '|---|---|---|---|---|---|---|---|---|---|',
+    '| Case | Arm | Runs | Skill loaded | Score | New input | Cached | Output | Tool calls | Time | Cost |',
+    '|---|---|---|---|---|---|---|---|---|---|---|',
     ...report.arms.map((arm) => `| ${[
       cell(arm.caseId),
       arm.arm,
       arm.validRuns === arm.runs ? arm.runs : `${arm.validRuns} of ${arm.runs} valid`,
+      known(arm.skillLoadedRuns, (value) => `${value} of ${arm.validRuns}`),
       known(arm.score, (value) => value.toFixed(2)),
       known(arm.newInputTokens, tokenCount),
       known(arm.cachedReadTokens, tokenCount),
