@@ -411,6 +411,16 @@ ACP parser and grader to show PASS/FAIL check outcomes, reasons, trace validity,
 and Skill tool-call counts. Add `--answer` to include captured final answers or
 `--json` for machine-readable detail. It makes no model calls.
 
+It first prints one row per case and arm with the mean score, new input (input
+plus cache-write tokens), cached input, output tokens, tool calls, time and cost
+of the valid runs. A `-` (`null` in JSON) means at least one valid run lacks the
+number, or no run is valid. Token counts are those the client reports on the
+prompt response, which may omit helper models that the cost includes; some
+clients report none. Time covers the graded session only, not workspace setup or
+grading, and depends on machine load and `--concurrency`. Cost includes a
+rejected first attempt. Skill loaded counts the valid runs that called the
+skill, which tells a skill that never loaded apart from one with no effect.
+
 Offline regrading uses the shared transcript grader and makes no model calls.
 It defaults to the archived policy, so later case edits cannot silently change
 the yardstick. Use `--policy current --suite my-suite` to deliberately apply
@@ -516,7 +526,8 @@ execution. Fixture reads explicitly refused without any successful read are
 invalid execution evidence, not model-quality failures.
 
 Each session preserves the branded frozen builder launch unchanged. Archives
-store raw ACP event objects plus a receipt; the shared grader sees a serialized
+store raw ACP event objects plus a receipt, which records when the graded session
+started (`startedAt`) and how long it took (`durationMs`); the shared grader sees a serialized
 raw string so live and replay trace/canary checks agree. Replay requires valid
 receipts and selects ACP from recorded metadata, never from current defaults.
 Copilot skill calls are identified by their native title plus structured skill

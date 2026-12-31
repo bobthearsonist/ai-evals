@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 const r2 = (x) => (typeof x === 'number' ? Math.round(x * 100) / 100 : null);
+
+// The random suffix keeps processes started in the same millisecond apart.
+export function runStamp(date = new Date()) {
+  return `${date.toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`;
+}
 
 export function slim(normalized, suite) {
   return {
@@ -49,7 +54,7 @@ export function recordRun(resultsDir, suite, normalized) {
   const prev = existsSync(latestPath) ? JSON.parse(readFileSync(latestPath, 'utf8')) : null;
   const cur = slim(normalized, suite);
   const body = JSON.stringify(cur, null, 2);
-  writeFileSync(join(dir, `${cur.at.replace(/[:.]/g, '-')}.json`), body);
+  writeFileSync(join(dir, `${runStamp(new Date(cur.at))}.json`), body);
   writeFileSync(latestPath, body);
   return { current: cur, previous: prev, diff: diffRuns(prev, cur) };
 }

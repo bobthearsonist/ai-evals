@@ -91,6 +91,8 @@ test('sessions in flight when the credential is revoked start once more with its
     const { trace, receipt } = readArchive(fixture.root, name);
     assert.equal(receipt.valid, true);
     assert.match(receipt.authRetry.error, /Authentication required/);
+    assert.ok(Number.isInteger(receipt.authRetry.durationMs));
+    assert.ok(Number.isInteger(receipt.durationMs));
     assert.equal(trace.transcript.finalText, 'hello');
     assert.equal(trace.authRetry.transcript.finalText, 'Failed to authenticate: OAuth token revoked.');
   }
