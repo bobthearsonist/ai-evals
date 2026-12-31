@@ -44,15 +44,21 @@ function toolCallsWithRawEvidence(transcript) {
   return [...identified.values(), ...unidentified];
 }
 
+const TOKEN_FIELDS = ['inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens'];
+
 function usageWithRawEvidence(transcript) {
-  const updates = protocolEvents(transcript.raw)
+  const events = protocolEvents(transcript.raw);
+  // The token split arrives on the prompt response, not in usage updates.
+  const split = events.findLast((event) => event?.direction === 'in' && event.method === 'session/prompt')?.result?.usage;
+  const updates = events
     .filter((event) => event?.method === 'session/update')
     .map((event) => event.params?.update)
     .filter((update) => update?.sessionUpdate === 'usage_update');
-  if (!updates.length) return transcript.usage;
+  if (!updates.length && !split) return transcript.usage;
 
   const usage = {
-    inputTokens: null, outputTokens: null, context: null, cost: null, known: false,
+    inputTokens: null, outputTokens: null, cachedReadTokens: null, cachedWriteTokens: null,
+    context: null, cost: null, known: false,
     ...(transcript.usage && typeof transcript.usage === 'object' ? transcript.usage : {}),
   };
   for (const update of updates) {
@@ -60,6 +66,11 @@ function usageWithRawEvidence(transcript) {
       usage.context = { used: update.used ?? null, size: update.size ?? null };
     }
     if (update.cost != null) usage.cost = update.cost;
+    usage.known = true;
+  }
+  for (const field of TOKEN_FIELDS) {
+    if (!Number.isFinite(split?.[field])) continue;
+    usage[field] = split[field];
     usage.known = true;
   }
   return usage;
@@ -72,7 +83,7 @@ function reportedUsdCost(usage) {
 }
 
 // Includes a session's rejected first attempt, which may have incurred cost.
-function sumReportedUsdCosts(receipts) {
+export function sumReportedUsdCosts(receipts) {
   const costs = receipts.flatMap((receipt) => [receipt.usage, receipt.authRetry?.usage])
     .map(reportedUsdCost).filter((cost) => cost !== null);
   return costs.length ? costs.reduce((total, cost) => total + cost, 0) : null;
@@ -227,7 +238,13 @@ export function createAcpRunner({
           });
           receipt.started = true;
           sessions++;
-          let captured = await execute(launchOptions);
+          const timedExecute = async () => {
+            receipt.startedAt = new Date().toISOString();
+            const start = performance.now();
+            try { return await execute(launchOptions); }
+            finally { receipt.durationMs = Math.round(performance.now() - start); }
+          };
+          let captured = await timedExecute();
           if (authenticationRequired(captured) && !captured.cleanupError) {
             // A rejected credential is an infrastructure fault: the agent stops
             // without a gradeable answer, so a second start cannot pick a better
@@ -238,9 +255,10 @@ export function createAcpRunner({
             receipt.authRetry = {
               error: captured.errors?.join('; ') || 'ACP authentication required',
               usage: usageWithRawEvidence(captured) ?? null,
+              durationMs: receipt.durationMs,
             };
             authRetries++;
-            captured = await execute(launchOptions);
+            captured = await timedExecute();
           }
           writeFileSync(path, JSON.stringify({
             type: 'ai-evals.acp', schemaVersion: 1, transcript: captured, ...(rejected ? { authRetry: { transcript: rejected } } : {}),

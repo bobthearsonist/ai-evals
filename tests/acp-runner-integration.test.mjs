@@ -456,3 +456,45 @@ test('instructions ablation refuses skills and a missing candidate', async () =>
     await assert.rejects(runner.run(cases, { ablationSubject: 'instructions', instructionSnapshot: null, outputDir: join(root, 'o'), runs: 1, ablation: 'with-without', model: 'm' }), /requires a candidate instruction file/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('ACP trace parser reads the token split from the prompt result and leaves a missing split unknown', () => {
+  const parse = (result) => parseAcpTrace(JSON.stringify({
+    type: 'ai-evals.acp', schemaVersion: 1, transcript: {
+      finalText: 'hello', toolCalls: [], complete: true,
+      usage: { inputTokens: null, outputTokens: null, context: null, cost: null, known: false },
+      raw: [
+        { direction: 'out', method: 'session/prompt', params: { sessionId: 's', prompt: [] } },
+        { direction: 'in', method: 'session/prompt', result },
+      ],
+    },
+  })).usage;
+  const split = parse({ stopReason: 'end_turn', usage: { inputTokens: 4, outputTokens: 853, cachedReadTokens: 10870, cachedWriteTokens: 4109, totalTokens: 15836 } });
+  assert.deepEqual([split.inputTokens, split.outputTokens, split.cachedReadTokens, split.cachedWriteTokens, split.known], [4, 853, 10870, 4109, true]);
+  const none = parse({ stopReason: 'end_turn' });
+  assert.deepEqual([none.inputTokens, none.outputTokens, none.cachedReadTokens ?? null, none.cachedWriteTokens ?? null], [null, null, null, null]);
+  const partial = parse({ stopReason: 'end_turn', usage: { inputTokens: 4, outputTokens: 0 } });
+  assert.deepEqual([partial.inputTokens, partial.outputTokens, partial.cachedReadTokens, partial.cachedWriteTokens], [4, 0, null, null]);
+});
+
+test('receipts record when the graded session started and how long it took', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'acp-duration-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'skill');
+  mkdirSync(source);
+  writeFileSync(join(source, 'SKILL.md'), '---\nname: demo\n---\nGreet.\n');
+  const cases = compileFeature(feature, { uri: 'duration.feature' });
+  const runner = createAcpRunner({
+    client: 'copilot', launch: (options) => options,
+    execute: async () => {
+      await new Promise((done) => setTimeout(done, 30));
+      return { finalText: 'hello', toolCalls: [], raw: [], complete: true, usage: null, errors: [] };
+    },
+  });
+  const prepared = runner.prepare({ outDir: root, skillName: 'demo', skillSourceDir: source, cases });
+  const before = Date.now();
+  await runner.run(cases, { ...prepared, outputDir: join(root, 'output'), runs: 1, ablation: 'none', model: 'fake-model' });
+  const receipt = JSON.parse(readFileSync(join(root, 'traces', 'greeting', 'with-1.jsonl.receipt.json'), 'utf8'));
+  assert.equal(new Date(receipt.startedAt).toISOString(), receipt.startedAt);
+  assert.ok(Date.parse(receipt.startedAt) >= before);
+  assert.ok(Number.isInteger(receipt.durationMs) && receipt.durationMs >= 20, String(receipt.durationMs));
+});
