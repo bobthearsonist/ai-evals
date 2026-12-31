@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { getRunner, validateCapabilities } from './contract.mjs';
 import { loadSuite } from './suite.mjs';
 import { registerStubs } from './stubs.mjs';
-import { recordRun } from './summary.mjs';
+import { recordRun, runStamp } from './summary.mjs';
 import { archivedDependencySkills, regradeRun } from './regrade.mjs';
 import { resolveConfig, skillDependencyClosure, suiteInstructions, suiteSettings } from './config.mjs';
 import { archivePolicy, archiveReplay, policySnapshot, replayPolicy } from './policy.mjs';
@@ -222,7 +222,7 @@ if (!pre.ok) {
   process.exit(1);
 }
 
-const ts = `${new Date().toISOString().replace(/[:.]/g, '-')}-${values.suite}-${runner.id}`;
+const ts = `${runStamp()}-${values.suite}-${runner.id}`;
 const outDir = join(config.outputDir, `${ts}-${command}`);
 mkdirSync(outDir, { recursive: true });
 const policy = archivePolicy(outDir, cases, { suite: values.suite, client: runner.id, transport: 'acp', model: values.model ?? null, command, runs, ablation, plannedSessions: planned, caseId: caseId ?? null, caseIds: smoke ? selectedCaseIds : undefined, skillDependencies: dependencyNames, ablationSubject });
