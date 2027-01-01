@@ -70,7 +70,12 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     return { stopReason: 'cancelled' };
   }
 
-  if (mode === 'subagents' || mode === 'no-subagents') {
+  if (mode === 'silent') {
+    await new Promise((resolve) => { cancelPrompt = resolve; });
+    return { stopReason: 'cancelled' };
+  }
+
+  if (mode === 'subagents' || mode === 'late-subagents' || mode === 'no-subagents') {
     const call = (toolCallId, toolName, extra = {}) => client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
@@ -79,6 +84,13 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       },
     });
     await call('read-1', 'Read');
+    if (mode === 'late-subagents') {
+      // Each launch arrives within one settle period of the last, but not of the first.
+      for (const id of ['agent-1', 'agent-2', 'agent-3']) {
+        await call(id, 'Agent');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
     if (mode === 'subagents') {
       await call('agent-1', 'Agent');
       await call('nested-1', 'Agent', { parentToolUseId: 'agent-1' });

@@ -61,10 +61,11 @@ function isLowercaseInitial(text) {
 
 // Launches made by the main session. A subagent's own launches carry a parent
 // tool-use ID and do not count: nesting is not the main session splitting work.
+// Neither does a refused launch, which the model often retries.
 export function subagentLaunches(toolCalls) {
   return toolCalls.filter((call) => {
     const meta = call?._meta?.claudeCode;
-    return ['Agent', 'Task'].includes(call?.name ?? meta?.toolName) && !meta?.parentToolUseId;
+    return ['Agent', 'Task'].includes(call?.name ?? meta?.toolName) && !meta?.parentToolUseId && call.status !== 'failed';
   });
 }
 

@@ -107,9 +107,10 @@ same read-only tools):
 ```
 
 These suites measure the decision, not the delegated work. A session ends
-`settleSeconds` after its first launch, so launches made together are all
-counted, or after `windowSeconds` with none. Ending this way is a complete
-result; hitting the ordinary timeout is still an invalid run. The final answer
+`settleSeconds` after its latest launch (at most three times that after the
+first), so launches made together are all counted, or after `windowSeconds` with
+none. Ending this way is a complete result. A session that sent nothing, or that
+hit the ordinary timeout, is an invalid run. The final answer
 is usually missing, so check launches rather than response text:
 
 ```gherkin
@@ -118,7 +119,7 @@ Then at most 4 subagents are launched
 Then no subagents are launched
 ```
 
-Only the main session's launches count, not a subagent's own. Samples state the
+Only the main session's launches count, not a subagent's own or a refused one. Samples state the
 count: `{"caseId":"three-repos","pass":[{"text":"","subagents":3}],"fail":[{"text":"","subagents":0}]}`.
 The native Claude client is the only one supported.
 

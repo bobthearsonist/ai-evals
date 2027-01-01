@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildAcpLaunch, executeAcp } from '../local/acp.mjs';
+import { buildAcpLaunch, executeAcp, mergeToolCall } from '../local/acp.mjs';
 import { createAcpRunner, parseAcpTrace } from '../local/acp-runner.mjs';
 import { evaluateCheck } from '../local/assertions.mjs';
 import { resolveConfig, suiteSettings } from '../local/config.mjs';
@@ -40,6 +41,7 @@ test('only the main session\'s launches count, by native name or adapter metadat
     { name: 'Agent' },
     { _meta: { claudeCode: { toolName: 'Task' } } },
     { name: 'Agent', _meta: { claudeCode: { toolName: 'Agent', parentToolUseId: 'a' } } },
+    { name: 'Agent', status: 'failed' },
     { name: 'Read' },
   ];
   const count = (bounds) => evaluateCheck({ type: 'subagent_count', name: 'n', ...bounds }, { toolCalls }).passed;
@@ -129,6 +131,47 @@ test('the runner passes the window to each session with a deadline that outlasts
     assert.equal(result.cases[0].withScore, 1);
     assert.deepEqual(seen[0].observe, { windowMs: 200_000, settleMs: 20_000 });
     assert.equal(seen[0].subagents, true);
-    assert.equal(seen[0].timeoutMs, 280_000);
+    assert.equal(seen[0].timeoutMs, 320_000);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a session that sends nothing is a fault, not a decision to work alone', async () => {
+  const result = await executeAcp(launchFake('silent', { windowMs: 400, settleMs: 100 }));
+  assert.equal(result.complete, false);
+  assert.match(result.errors.join(' '), /sent nothing within its 400ms/);
+});
+
+test('each further launch extends the settle period', async () => {
+  const result = await executeAcp(launchFake('late-subagents', { windowMs: 4_000, settleMs: 450 }));
+  assert.equal(result.stopReason, 'subagents-launched');
+  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', min: 3, max: 3 }, result).passed, true);
+});
+
+test('a later update without the parent ID does not turn a nested launch into a main one', () => {
+  const nested = mergeToolCall(
+    { toolCallId: 'n', name: 'Agent', _meta: { claudeCode: { toolName: 'Agent', parentToolUseId: 'a' } } },
+    { status: 'completed', _meta: { claudeCode: { toolName: 'Agent' } } },
+  );
+  assert.equal(nested.status, 'completed');
+  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', max: 0 }, { toolCalls: [nested] }).passed, true);
+});
+
+test('regrade refuses a launch check on a run that never offered subagents', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'subagents-regrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const suite = join(root, 'cases', 'd');
+  const run = join(root, 'run');
+  mkdirSync(suite, { recursive: true });
+  mkdirSync(join(run, 'traces'), { recursive: true });
+  writeFileSync(join(suite, 'd.feature'), feature);
+  for (const caseId of ['split', 'solo']) {
+    writeFileSync(join(suite, `${caseId}.samples.json`), JSON.stringify({ caseId, pass: ['x'], fail: ['y'] }));
+  }
+  writeFileSync(join(root, 'evals.json'), JSON.stringify({ casesDir: 'cases', suites: { d: { subagents: {} } } }));
+  const regrade = (subagents) => {
+    writeFileSync(join(run, 'normalized.json'), JSON.stringify({ transport: 'acp', client: 'claude', canaryToken: 'c', subagents }));
+    return spawnSync(process.execPath, [join(cwd, 'local', 'cli.mjs'), 'regrade', run, '--policy', 'current', '--suite', 'd', '--config', join(root, 'evals.json')], { encoding: 'utf8' });
+  };
+  assert.match(regrade(null).stderr, /archived run lacks the evidence/);
+  assert.doesNotMatch(regrade({ windowSeconds: 200, settleSeconds: 20 }).stderr, /lacks the evidence/);
 });

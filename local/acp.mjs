@@ -18,6 +18,9 @@ function errorCode(error) {
   return Number.isInteger(error?.code) ? { code: error.code } : {};
 }
 
+// The settle period ends at the latest this many times its length after the first launch.
+export const SETTLE_LIMIT = 3;
+
 export function authenticationRequired(transcript) {
   return Array.isArray(transcript?.raw)
     && transcript.raw.some((event) => event?.direction === 'error' && event.code === AUTH_REQUIRED_CODE);
@@ -72,9 +75,20 @@ function getModelFromConfigOptions(configOptions) {
 function updateToolCalls(toolCalls, update) {
   const id = update.toolCallId;
   if (!id) return;
-  const existing = toolCalls.get(id) ?? { id };
-  Object.assign(existing, update);
-  toolCalls.set(id, existing);
+  toolCalls.set(id, mergeToolCall(toolCalls.get(id) ?? { id }, update));
+}
+
+// Later updates may carry only part of the adapter's metadata, so merge it: losing
+// parentToolUseId would turn a subagent's own launch into the main session's.
+export function mergeToolCall(existing, update) {
+  const merged = { ...existing, ...update };
+  if (existing._meta && update._meta) {
+    merged._meta = {
+      ...existing._meta, ...update._meta,
+      claudeCode: { ...existing._meta.claudeCode, ...update._meta.claudeCode },
+    };
+  }
+  return merged;
 }
 
 function toResult({ text, toolCalls, raw, complete, usage, model, stopReason, errors }) {
@@ -103,10 +117,10 @@ function requestPermissionHandler(raw) {
   };
 }
 
-async function terminateChild(child, closePromise) {
+async function terminateChild(child, closePromise, graceMs = 400) {
   if (child.exitCode !== null || child.signalCode !== null) return false;
   child.kill('SIGTERM');
-  await Promise.race([closePromise, delay(400)]);
+  await Promise.race([closePromise, delay(graceMs)]);
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL');
     await Promise.race([closePromise, delay(400)]);
@@ -232,8 +246,8 @@ async function executeConfiguredAcp(options, environment) {
   }
 
   // Ends the session once the subagent decision is observable: a settle period
-  // after the first launch, so launches made together are all counted, or the
-  // end of the window when there is none.
+  // after the latest launch, so launches made together are all counted even when
+  // their prompts take a while to stream, or the end of the window without any.
   let observed;
   let observeTimer;
   const observedPromise = new Promise((resolve) => { observed = resolve; });
@@ -242,7 +256,9 @@ async function executeConfiguredAcp(options, environment) {
     observeTimer = setTimeout(() => observed({ observed: reason }), ms);
     observeTimer.unref?.();
   };
-  let launchSeen = false;
+  let launchProgress = '';
+  let settleBy = null;
+  let sessionActive = false;
 
   const app = createClient({ name: 'ai-evals', version: '0.1.1' });
   app.onRequest(methods.client.session.requestPermission, requestPermissionHandler(raw));
@@ -260,9 +276,17 @@ async function executeConfiguredAcp(options, environment) {
       usage.cost = update.cost ?? null;
       usage.known = true;
     }
-    if (options.observe && !launchSeen && subagentLaunches([...toolCalls.values()]).length) {
-      launchSeen = true;
-      observeAfter(options.observe.settleMs, 'subagents-launched');
+    if (['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(update.sessionUpdate)) sessionActive = true;
+    if (options.observe) {
+      // Only new launches and their streaming input extend the settle period;
+      // progress from running subagents does not.
+      const launches = subagentLaunches([...toolCalls.values()]);
+      const progress = JSON.stringify(launches.map((call) => [call.toolCallId, call.rawInput]));
+      if (launches.length && progress !== launchProgress) {
+        launchProgress = progress;
+        settleBy ??= Date.now() + options.observe.settleMs * SETTLE_LIMIT;
+        observeAfter(Math.max(0, Math.min(options.observe.settleMs, settleBy - Date.now())), 'subagents-launched');
+      }
     }
   });
 
@@ -371,7 +395,12 @@ async function executeConfiguredAcp(options, environment) {
     ]);
     if (outcome.observed) {
       connectionFinished = true;
-      complete = true;
+      // Silence is a hung or rate-limited session, not a decision to work alone.
+      complete = sessionActive;
+      if (!complete) {
+        errors.push(new Error(`ACP session sent nothing within its ${options.observe.windowMs}ms observation window`));
+        record(raw, { direction: 'error', phase: 'observe', windowMs: options.observe.windowMs });
+      }
       const params = { sessionId };
       record(raw, { direction: 'out', method: methods.agent.session.cancel, params });
       try { await context.notify(methods.agent.session.cancel, params); } catch { /* terminated below */ }
@@ -395,7 +424,8 @@ async function executeConfiguredAcp(options, environment) {
   } finally {
     clearTimeout(timer);
     clearTimeout(observeTimer);
-    stoppedByTransport = await terminateChild(child, closePromise);
+    // An observed session is cut off mid-work, so let the adapter stop its subagents.
+    stoppedByTransport = await terminateChild(child, closePromise, options.observe ? 5_000 : undefined);
     if (!stoppedByTransport && child.exitCode !== null && child.exitCode !== 0) {
       errors.push(new Error(`ACP process exited with code ${child.exitCode}`));
     }

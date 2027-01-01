@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { authenticationRequired, executeAcp } from './acp.mjs';
+import { authenticationRequired, executeAcp, mergeToolCall, SETTLE_LIMIT } from './acp.mjs';
 import { buildAcpLaunch } from './acp-profiles.mjs';
 import { checkAcpRuntime } from './acp-isolation.mjs';
 import { CLIENT_STATUS, makeRunResult, registerRunner, validateCapabilities, validateCase } from './contract.mjs';
@@ -32,8 +32,7 @@ function toolCallsWithRawEvidence(transcript) {
       unidentified.push(call);
       return;
     }
-    const existing = identified.get(id) ?? {};
-    identified.set(id, { ...existing, ...call, id: call.id ?? id });
+    identified.set(id, mergeToolCall(identified.get(id) ?? {}, { ...call, id: call.id ?? id }));
   };
 
   for (const call of transcript.toolCalls) add(call);
@@ -160,7 +159,7 @@ export function createAcpRunner({
         runs, ablation, caseId, dependencies = [], concurrency = 1, subagents,
       } = options;
       // The deadline stays a fault detector, so it has to outlast the observation window.
-      const timeoutSeconds = Math.max(options.timeoutSeconds ?? 120, subagents ? subagents.windowSeconds + subagents.settleSeconds + 60 : 0);
+      const timeoutSeconds = Math.max(options.timeoutSeconds ?? 120, subagents ? subagents.windowSeconds + subagents.settleSeconds * SETTLE_LIMIT + 60 : 0);
       const capabilities = { ...this.capabilities, subagentEvidence: supportsSubagents(subagents) };
       if (subagents && !capabilities.subagentEvidence) throw new Error('subagents are supported only for the native Claude client');
       if (!['skill', 'instructions'].includes(ablationSubject)) throw new Error('invalid ablation subject');
