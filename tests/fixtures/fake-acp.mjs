@@ -75,7 +75,7 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     return { stopReason: 'cancelled' };
   }
 
-  if (mode === 'subagents' || mode === 'late-subagents' || mode === 'no-subagents') {
+  if (['subagents', 'late-subagents', 'no-subagents', 'refused-then-retried', 'always-refused'].includes(mode)) {
     const call = (toolCallId, toolName, extra = {}) => client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
@@ -84,9 +84,18 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       },
     });
     await call('read-1', 'Read');
+    const fail = (toolCallId) => client.notify(methods.client.session.update, {
+      sessionId: params.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' },
+    });
+    if (mode === 'refused-then-retried' || mode === 'always-refused') {
+      await call('refused-1', 'Agent');
+      await fail('refused-1');
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (mode === 'refused-then-retried') await call('agent-1', 'Agent');
+    }
     if (mode === 'late-subagents') {
       // Each launch arrives within one settle period of the last, but not of the first.
-      for (const id of ['agent-1', 'agent-2', 'agent-3']) {
+      for (const id of ['agent-1', 'agent-2', 'agent-3', 'agent-4']) {
         await call(id, 'Agent');
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
@@ -98,6 +107,9 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       await call('agent-2', 'Agent');
     }
     await new Promise((resolve) => { cancelPrompt = resolve; });
+    // The Claude adapter reports launches that were still running as failed.
+    for (const id of ['agent-1', 'agent-2', 'agent-3', 'agent-4']) await fail(id);
+    await new Promise((resolve) => setTimeout(resolve, 400));
     return { stopReason: 'cancelled' };
   }
 

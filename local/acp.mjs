@@ -259,11 +259,15 @@ async function executeConfiguredAcp(options, environment) {
   let launchProgress = '';
   let settleBy = null;
   let sessionActive = false;
+  let windowEnds = null;
+  let observationOver = false;
 
   const app = createClient({ name: 'ai-evals', version: '0.1.1' });
   app.onRequest(methods.client.session.requestPermission, requestPermissionHandler(raw));
   app.onNotification(methods.client.session.update, ({ method, params }) => {
     record(raw, { direction: 'in', method, params });
+    // Cancelling marks running launches as failed, which says nothing about the decision.
+    if (observationOver) return;
     const update = params.update;
     if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
       text.push(update.content.text);
@@ -286,6 +290,11 @@ async function executeConfiguredAcp(options, environment) {
         launchProgress = progress;
         settleBy ??= Date.now() + options.observe.settleMs * SETTLE_LIMIT;
         observeAfter(Math.max(0, Math.min(options.observe.settleMs, settleBy - Date.now())), 'subagents-launched');
+      } else if (!launches.length && settleBy !== null) {
+        // Every launch was refused, so go back to watching for one.
+        launchProgress = '';
+        settleBy = null;
+        observeAfter(Math.max(0, windowEnds - Date.now()), 'window-ended');
       }
     }
   });
@@ -362,7 +371,10 @@ async function executeConfiguredAcp(options, environment) {
       prompt: [{ type: 'text', text: options.prompt }],
     };
     record(raw, { direction: 'out', method: methods.agent.session.prompt, params: promptParams });
-    if (options.observe) observeAfter(options.observe.windowMs, 'window-ended');
+    if (options.observe) {
+      windowEnds = Date.now() + options.observe.windowMs;
+      observeAfter(options.observe.windowMs, 'window-ended');
+    }
     const response = await cx.request(methods.agent.session.prompt, promptParams);
     record(raw, { direction: 'in', method: methods.agent.session.prompt, result: response });
     stopReason = response.stopReason;
@@ -387,6 +399,7 @@ async function executeConfiguredAcp(options, environment) {
   });
 
   let complete = false;
+  let observedReason = null;
   try {
     const outcome = await Promise.race([
       operation.then((response) => ({ response })),
@@ -394,6 +407,8 @@ async function executeConfiguredAcp(options, environment) {
       ...(options.observe ? [observedPromise] : []),
     ]);
     if (outcome.observed) {
+      observationOver = true;
+      observedReason = outcome.observed;
       connectionFinished = true;
       // Silence is a hung or rate-limited session, not a decision to work alone.
       complete = sessionActive;
@@ -405,8 +420,6 @@ async function executeConfiguredAcp(options, environment) {
       record(raw, { direction: 'out', method: methods.agent.session.cancel, params });
       try { await context.notify(methods.agent.session.cancel, params); } catch { /* terminated below */ }
       await Promise.race([operation.catch(() => undefined), delay(250)]);
-      // The cancelled prompt's own reply also sets stopReason, so record this last.
-      stopReason = outcome.observed;
     } else if (outcome.timeout) {
       errors.push(new Error(`ACP prompt exceeded timeout of ${options.timeoutMs}ms; increase the timeout if this duration is expected or verify the ACP client is responsive`));
       record(raw, { direction: 'error', phase: 'timeout', timeoutMs: options.timeoutMs });
@@ -432,6 +445,8 @@ async function executeConfiguredAcp(options, environment) {
   }
 
   const exit = await closePromise;
+  // The cancelled prompt's own reply also sets stopReason, and can arrive during shutdown.
+  if (observedReason) stopReason = observedReason;
   if (!stoppedByTransport && !timedOut && !connectionFinished && (exit.code !== 0 || exit.signal)) {
     errors.push(new Error(`ACP process exited before completion (code=${exit.code}, signal=${exit.signal ?? 'none'})`));
   }
