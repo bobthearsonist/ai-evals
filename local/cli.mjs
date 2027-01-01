@@ -155,6 +155,10 @@ if (command === 'regrade') {
     currentCases = loadSuite(join(config.casesDir, suiteSettings(config, values.suite).casesFolder));
   }
   const policy = replayPolicy(runDir, { currentCases, mode: values.policy ?? 'recorded' });
+  // Without the Agent tool a session could not launch anything, which proves nothing.
+  const unsupported = policy.cases.flatMap((c) => validateCapabilities(c, { ...runner.capabilities, subagentEvidence: runner.supportsSubagents(meta.subagents) })
+    .map((problem) => `${c.id}: ${problem}`));
+  if (unsupported.length) throw new Error(`archived run lacks the evidence this policy needs:\n- ${unsupported.join('\n- ')}`);
   const out = regradeRun({
     tracesDir: join(runDir, 'traces'), cases: policy.cases, parse: runner.parseTrace, canaryToken: meta.canaryToken,
     requireReceipt: true, dependencySkills: archivedDependencySkills(meta), ablationSubject: meta.ablationSubject ?? 'skill',
@@ -247,7 +251,7 @@ const result = singleResults.length === 1 ? singleResults[0] : {
   status: singleResults.some((item) => !['passed', 'below_threshold'].includes(item.status)) ? 'partial'
     : singleResults.every((item) => item.status === 'passed') ? 'passed' : 'below_threshold',
 };
-const normalized = { ...result, transport: 'acp', suite: values.suite, ablationSubject, skillSha256: skillHash, skillDependencies, instructionSha256: instructionHash, baselineInstructionSha256: baselineInstructionHash ?? null, canaryToken, command, runs, ablation, plannedSessions: planned, policySha256: policy.sha256 };
+const normalized = { ...result, transport: 'acp', suite: values.suite, ablationSubject, subagents: settings.subagents ?? null, skillSha256: skillHash, skillDependencies, instructionSha256: instructionHash, baselineInstructionSha256: baselineInstructionHash ?? null, canaryToken, command, runs, ablation, plannedSessions: planned, policySha256: policy.sha256 };
 writeFileSync(join(outDir, 'normalized.json'), JSON.stringify(normalized, null, 2));
 if (!smoke && result.cases?.length) {
   const { diff } = recordRun(config.resultsDir, values.suite, normalized);
