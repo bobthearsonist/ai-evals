@@ -144,7 +144,25 @@ test('a session that sends nothing is a fault, not a decision to work alone', as
 test('each further launch extends the settle period', async () => {
   const result = await executeAcp(launchFake('late-subagents', { windowMs: 4_000, settleMs: 450 }));
   assert.equal(result.stopReason, 'subagents-launched');
-  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', min: 3, max: 3 }, result).passed, true);
+  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', min: 4, max: 4 }, result).passed, true);
+});
+
+test('a refused launch does not end the session or count, and a retry does', async () => {
+  const retried = await executeAcp(launchFake('refused-then-retried', { windowMs: 4_000, settleMs: 300 }));
+  assert.equal(retried.stopReason, 'subagents-launched');
+  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', min: 1, max: 1 }, retried).passed, true);
+  const refused = await executeAcp(launchFake('always-refused', { windowMs: 1_200, settleMs: 200 }));
+  assert.equal(refused.stopReason, 'window-ended');
+  assert.equal(evaluateCheck({ type: 'subagent_count', name: 'n', max: 0 }, refused).passed, true);
+});
+
+test('launches that the cancellation marks as failed still count, live and on regrade', async () => {
+  const result = await executeAcp(launchFake('subagents', { windowMs: 4_000, settleMs: 300 }));
+  const failed = result.raw.filter((event) => event.params?.update?.status === 'failed');
+  assert.ok(failed.length >= 2, 'the fake agent must report the cancelled launches');
+  const check = { type: 'subagent_count', name: 'n', min: 2, max: 2 };
+  assert.equal(evaluateCheck(check, result).passed, true);
+  assert.equal(evaluateCheck(check, parseAcpTrace(JSON.stringify({ type: 'ai-evals.acp', schemaVersion: 1, transcript: result }))).passed, true);
 });
 
 test('a later update without the parent ID does not turn a nested launch into a main one', () => {

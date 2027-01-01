@@ -37,6 +37,8 @@ function toolCallsWithRawEvidence(transcript) {
 
   for (const call of transcript.toolCalls) add(call);
   for (const event of protocolEvents(transcript.raw)) {
+    // Later updates describe the cancellation, not what the session did.
+    if (event?.method === 'session/cancel' && event.direction === 'out') break;
     const update = event?.method === 'session/update' ? event.params?.update : null;
     if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate) && update.toolCallId) add(update);
   }
